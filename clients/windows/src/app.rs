@@ -428,6 +428,7 @@ mod tests {
         let err = BrainEvent::Error(ErrorEvent {
             code: "audio".into(),
             message: "No speech heard".into(),
+            speech_fallback: None,
         });
         assert!(matches!(describe(&err), Some(ToUi::Line(s)) if s == "Error: No speech heard"));
         let task = |state: &str| {
