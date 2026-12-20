@@ -4,9 +4,8 @@
 //! thread owns the brain session; the window thread only draws and asks.
 
 use std::cell::RefCell;
-use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command};
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -17,7 +16,6 @@ use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLOR_BTNFACE, CreateBitmap, CreateDIBSection, CreatePen,
     CreateSolidBrush, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DeleteObject, Ellipse, EndPaint, FillRect, GetStockObject,
@@ -34,10 +32,6 @@ use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
-};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
@@ -51,7 +45,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::app::{self, Settings, TargetChoice, ToUi, ToWorker};
+use crate::brain;
 use crate::win;
+use freefall_client_core::owner;
 use freefall_client_core::privacy::{self, CaptureScope, TargetBinding};
 
 const WM_WAKE: u32 = WM_APP + 1;
@@ -171,102 +167,39 @@ fn write_key(env: &str, key: &str) -> Result<(), String> {
 
 // ------------------------------------------------------------------- the brain
 
-fn brain_up() -> bool {
-    let addr = SocketAddr::from(([127, 0, 0, 1], app::BRAIN_PORT));
-    TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()
-}
-
-/// A brain this app started, in a job that ends its whole process tree when
-/// dropped or when the app exits for any reason (a venv's python.exe is a
-/// launcher that starts the real interpreter as a child).
-struct Brain {
-    child: Child,
-    job: HANDLE,
-}
-
-impl Brain {
-    fn exited(&mut self) -> bool {
-        self.child.try_wait().map(|s| s.is_some()).unwrap_or(true)
-    }
-}
-
-impl Drop for Brain {
-    fn drop(&mut self) {
-        // SAFETY: our own job handle, closed once: KILL_ON_JOB_CLOSE ends the tree.
-        unsafe {
-            let _ = CloseHandle(self.job);
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn kill_on_close_job() -> Result<HANDLE, String> {
-    // SAFETY: a new unnamed job; the limit struct is sized for the call.
-    unsafe {
-        let job = CreateJobObjectW(None, None).map_err(|e| format!("brain job: {e}"))?;
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if let Err(e) = SetInformationJobObject(
-            job,
-            JobObjectExtendedLimitInformation,
-            &limits as *const _ as *const std::ffi::c_void,
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        ) {
-            let _ = CloseHandle(job);
-            return Err(format!("brain job: {e}"));
-        }
-        Ok(job)
-    }
-}
-
-/// Use a running brain as is (its own keys); otherwise start one with the
-/// saved model and only that model's key, as its environment.
-fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<Option<Brain>, String> {
-    if brain_up() {
-        return Ok(None);
-    }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let (python, args) = app::brain_launch(&exe, &settings.model, &|k| std::env::var(k).ok(), &|p| p.exists())
-        .ok_or("No brain found. Install Freefall with the MSI, or set FREEFALL_PYTHON to a Python with the brain.")?;
-    ui(ToUi::Status("Starting the brain".into()));
-    let mut cmd = Command::new(python);
-    cmd.args(args);
-    for env in app::brain_key_envs(&settings.model) {
-        if let Some(key) = read_key(env) {
-            cmd.env(env, key);
-        }
-    }
+/// The brain for a session: the one the shared launcher (`brain::ensure_for`,
+/// as `freefall-windows`) finds or starts. A brain it starts gets a fresh
+/// owner token it must prove before any frame is sent, `--only-named-hosted`,
+/// the saved model and only that model's key; it stops when the app exits.
+/// A brain someone else started is used as it is, unverified, and said so.
+fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let job = kill_on_close_job()?;
-    let child = match cmd.creation_flags(CREATE_NO_WINDOW).spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            // SAFETY: our own job, unused.
-            unsafe {
-                let _ = CloseHandle(job);
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    ui(ToUi::Status("Connecting to the brain".into()));
+    let ensured = brain::ensure_for(
+        app::BRAIN_URL,
+        &exe,
+        brain::START_WAIT,
+        owner::from_env(app::BRAIN_URL),
+        &|cmd: &mut Command| {
+            cmd.arg("--provider").arg(&settings.model);
+            for env in app::brain_key_envs(&settings.model) {
+                if let Some(key) = read_key(env) {
+                    cmd.env(env, key);
+                }
             }
-            return Err(format!("brain: {e}"));
-        }
-    };
-    let mut brain = Brain { child, job };
-    use std::os::windows::io::AsRawHandle;
-    // SAFETY: the child's process handle, alive while `brain.child` is. The
-    // launcher's own children start after this and join the job too.
-    unsafe { AssignProcessToJobObject(job, HANDLE(brain.child.as_raw_handle())) }
-        .map_err(|e| format!("brain job: {e}"))?;
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if brain_up() {
-            return Ok(Some(brain));
-        }
-        if let Ok(Some(status)) = brain.child.try_wait() {
-            return Err(format!("The brain stopped at start ({status}). Run freefall doctor."));
-        }
-        std::thread::sleep(Duration::from_millis(200));
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        },
+    )?;
+    match &ensured.started {
+        Some(started) => started.notes().into_iter().for_each(|n| ui(ToUi::Line(n))),
+        None => ui(ToUi::Line(
+            "brain not verified: this app did not start the brain. Quit any other Freefall brain to let the app start its own."
+                .into(),
+        )),
     }
-    Err("The brain did not start within 30 s.".into())
+    Ok(ensured)
 }
 
 // ------------------------------------------------------------------ the worker
@@ -305,7 +238,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             )));
         }
     };
-    let mut brain: Option<Brain> = None;
+    let mut brain: Option<brain::Ensured> = None;
     let mut client: Option<Client<WsTransport>> = None;
     let mut active = false;
     // A push to talk that could not connect: its other chunks do not retry.
@@ -315,17 +248,26 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     let mut bound: Option<TargetBinding> = None;
     let mut last_frame = Instant::now();
     let connect = |settings: &Settings,
-                   brain: &mut Option<Brain>,
+                   brain: &mut Option<brain::Ensured>,
                    target: Option<&(TargetBinding, String)>|
      -> Result<Client<WsTransport>, String> {
-        if brain.as_mut().is_none_or(Brain::exited) {
-            *brain = ensure_brain(settings, &ui)?;
+        // Look again unless the brain is ours and still running.
+        if brain
+            .as_mut()
+            .is_none_or(|b| b.started.as_mut().is_none_or(|s| s.exited().is_some()))
+        {
+            *brain = None; // stops a brain of ours that has exited
+            *brain = Some(ensure_brain(settings, &ui)?);
         }
+        let Some(ensured) = brain.as_ref() else {
+            return Err("no brain".into());
+        };
         let mut cfg = ClientConfig::new(crate::CLIENT_NAME);
         cfg.mode = settings.mode;
         cfg.drive_consent = settings.drive_allowed && settings.mode == Mode::Drive;
         cfg.confirm = ConfirmPolicy::Ask;
-        let t = WsTransport::connect(app::BRAIN_URL, Duration::from_secs(5))?;
+        cfg.owner_token = ensured.owner_token.clone();
+        let t = WsTransport::connect(&ensured.url, Duration::from_secs(5))?;
         let backends = win::backends(target.map(|(b, _)| *b), settings.mode == Mode::Background)?;
         if let Some((binding, name)) = target {
             let displays = backends.capture.displays();
@@ -378,28 +320,29 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             },
         };
         // (Re)connect when there is no session or it works in another app.
-        let start =
-            |client: &mut Option<Client<WsTransport>>, brain: &mut Option<Brain>, bound: &mut Option<TargetBinding>| {
-                let target = match resolve_target(&settings, front) {
-                    Ok(t) => t,
-                    Err(e) => {
-                        *client = None;
-                        return ui(ToUi::Line(e));
-                    }
-                };
-                if client.is_some() && *bound != target.as_ref().map(|(b, _)| *b) {
+        let start = |client: &mut Option<Client<WsTransport>>,
+                     brain: &mut Option<brain::Ensured>,
+                     bound: &mut Option<TargetBinding>| {
+            let target = match resolve_target(&settings, front) {
+                Ok(t) => t,
+                Err(e) => {
                     *client = None;
-                }
-                if client.is_none() {
-                    match connect(&settings, brain, target.as_ref()) {
-                        Ok(c) => {
-                            *client = Some(c);
-                            *bound = target.map(|(b, _)| b);
-                        }
-                        Err(e) => ui(ToUi::Line(e)),
-                    }
+                    return ui(ToUi::Line(e));
                 }
             };
+            if client.is_some() && *bound != target.as_ref().map(|(b, _)| *b) {
+                *client = None;
+            }
+            if client.is_none() {
+                match connect(&settings, brain, target.as_ref()) {
+                    Ok(c) => {
+                        *client = Some(c);
+                        *bound = target.map(|(b, _)| b);
+                    }
+                    Err(e) => ui(ToUi::Line(e)),
+                }
+            }
+        };
         match msg {
             Some(ToWorker::Quit) => break,
             Some(ToWorker::Target(h)) => front = h,

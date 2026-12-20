@@ -67,10 +67,13 @@ menu-bar popover:
   saved in `%APPDATA%\Freefall\app.txt`; the key goes to Windows Credential
   Manager as `Freefall:<ENV NAME>` and is handed only to the brain this app
   starts, as its environment (never written to a file or sent anywhere).
-- **The brain.** When nothing answers on `127.0.0.1:8765`, the app starts the
-  installed brain (`brain\python\python.exe -I -B -m freefall.cli serve`, next
-  to `bin\`), or, from a source checkout, the Python in `FREEFALL_PYTHON`,
-  and stops it on Quit. A brain you started yourself is used as is.
+- **The brain.** The app finds or starts the brain the way `freefall-windows`
+  does (`brain.rs`, below): the installed brain next to `bin\`, with a fresh
+  owner token it must prove before any frame is sent and
+  `--only-named-hosted`, plus the saved model and only that model's key. It
+  stops when the app quits. A brain you started yourself is used as is, and
+  the window says it is not verified. Outside an install nothing is started:
+  run `freefall-brain.cmd` (or `freefall serve`) first.
 - **Disclosure.** Before the first frame goes to a provider, the app says
   what is sent and to whom, and asks once per provider.
 

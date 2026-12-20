@@ -217,6 +217,18 @@ pub fn ensure(url: &str, exe: &Path, wait: Duration) -> Result<Ensured, String> 
 
 /// [`ensure`] with the launcher's token for `url` (None: no launcher).
 pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<String>) -> Result<Ensured, String> {
+    ensure_for(url, exe, wait, launcher, &|_| {})
+}
+
+/// [`ensure_with`], with `extra` adding to the command of a brain it starts:
+/// the Windows app's saved model and that model's key.
+pub fn ensure_for(
+    url: &str,
+    exe: &Path,
+    wait: Duration,
+    launcher: Option<String>,
+    extra: &dyn Fn(&mut Command),
+) -> Result<Ensured, String> {
     let unverified = || Ensured {
         started: None,
         url: url.to_string(),
@@ -245,7 +257,9 @@ pub fn ensure_with(url: &str, exe: &Path, wait: Duration, launcher: Option<Strin
             }
             eprintln!("Starting the bundled brain on {addr}. It stops when this run ends.");
             let token = owner::random_hex()?;
-            let started = StartedBrain::start(command(&python, addr, &token), addr, wait)?;
+            let mut cmd = command(&python, addr, &token);
+            extra(&mut cmd);
+            let started = StartedBrain::start(cmd, addr, wait)?;
             Ok(Ensured {
                 started: Some(started),
                 url: owner::url(addr),
@@ -408,6 +422,47 @@ mod tests {
         assert!(brain.exited().is_none(), "still running");
         drop(brain);
         assert!(!listening(addr), "the brain stopped with the run");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_apps_model_and_key_reach_a_brain_it_starts_with_a_token() {
+        use std::os::unix::fs::PermissionsExt;
+        // An install whose brain Python is a stand-in: it records its
+        // arguments and the key, then listens on the port it was given.
+        let root = std::env::temp_dir().join(format!("freefall-brain-extra-{}", std::process::id()));
+        let python = root.join("brain").join("python").join("python.exe");
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{dir}/args'; printf '%s' \"$TEST_KEY\" > '{dir}/key'\n\
+             prev=; for a in \"$@\"; do [ \"$prev\" = --port ] && port=$a; prev=$a; done\n\
+             exec python3 -c \"import socket, time; s = socket.socket(); \
+             s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); s.bind(('127.0.0.1', $port)); s.listen(); time.sleep(60)\"\n",
+            dir = root.display()
+        );
+        std::fs::write(&python, script).unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let url = format!("ws://{}/v1/session", free_addr());
+        let ensured = ensure_for(
+            &url,
+            &root.join("bin").join("freefall-app.exe"),
+            Duration::from_secs(20),
+            None,
+            &|cmd| {
+                cmd.args(["--provider", "openai:x"]).env("TEST_KEY", "k-1");
+            },
+        )
+        .unwrap();
+        assert!(
+            ensured.started.is_some() && ensured.owner_token.is_some(),
+            "started and verified"
+        );
+        let args = std::fs::read_to_string(root.join("args")).unwrap();
+        assert!(args.ends_with("--only-named-hosted\n--provider\nopenai:x\n"), "{args}");
+        assert_eq!(std::fs::read_to_string(root.join("key")).unwrap(), "k-1");
+        drop(ensured);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[cfg(unix)]

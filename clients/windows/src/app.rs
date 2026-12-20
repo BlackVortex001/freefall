@@ -4,7 +4,6 @@
 //! brain is started, which key the brain needs), tested on any OS; the Win32
 //! shell is `win/app.rs`.
 
-use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 use freefall_client_core::lines::{self, Line};
@@ -12,7 +11,6 @@ use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
 pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
-pub const BRAIN_PORT: u16 = 8765;
 /// The model when none is saved: the scripted demo, no key and no network.
 pub const DEMO_MODEL: &str = "fake:demo";
 /// Confirmation countdown, seconds: as the macOS app (Settings > Safety, 1-10, default 3).
@@ -300,28 +298,6 @@ pub fn countdown_text(summary: &str, left: f64) -> String {
     format!("{summary} in {left} s. Choose Now to do it; otherwise Freefall does not.")
 }
 
-/// The brain to start when nothing answers on the brain port: the installed
-/// one next to this app (`bin\..\brain\python`, as `freefall-brain.cmd`), else
-/// the Python in `FREEFALL_PYTHON` (a source checkout). Isolated (-I) for the
-/// installed copy, so nothing on the machine can load code into it.
-pub fn brain_launch(
-    exe: &Path,
-    model: &str,
-    env: &dyn Fn(&str) -> Option<String>,
-    exists: &dyn Fn(&Path) -> bool,
-) -> Option<(PathBuf, Vec<String>)> {
-    let serve = |mut args: Vec<String>| {
-        args.extend(["-m", "freefall.cli", "serve", "--provider", model].map(String::from));
-        args
-    };
-    let installed = exe.parent()?.parent()?.join("brain").join("python").join("python.exe");
-    if exists(&installed) {
-        return Some((installed, serve(vec!["-I".into(), "-B".into()])));
-    }
-    let python = PathBuf::from(env("FREEFALL_PYTHON").filter(|p| !p.trim().is_empty())?);
-    exists(&python).then(|| (python, serve(vec!["-B".into()])))
-}
-
 /// The environment variable a model's key goes in, as the brain reads it
 /// (`config.py`'s DEFAULT_KEY_ENVS); None for models that need no key.
 pub fn key_env(model: &str) -> Option<&'static str> {
@@ -458,32 +434,6 @@ mod tests {
         let t = countdown_text("Press Search", 2.2);
         assert!(t.starts_with("Press Search in 3 s"), "{t}");
         assert!(t.contains("otherwise Freefall does not"), "{t}");
-    }
-
-    #[test]
-    fn the_installed_brain_wins_then_the_source_checkout() {
-        let exe = Path::new(r"C:\Program Files\Freefall\bin\freefall-app.exe");
-        let installed = Path::new(r"C:\Program Files\Freefall\brain\python\python.exe");
-        let none = |_: &str| None;
-        let (py, args) = brain_launch(exe, "fake:demo", &none, &|p| p == installed).unwrap();
-        assert_eq!(py, installed);
-        assert_eq!(
-            args,
-            ["-I", "-B", "-m", "freefall.cli", "serve", "--provider", "fake:demo"],
-            "isolated, as freefall-brain.cmd"
-        );
-        let dev = |k: &str| (k == "FREEFALL_PYTHON").then(|| r"C:\src\freefall\.venv\Scripts\python.exe".to_string());
-        let (py, args) = brain_launch(exe, "openai:x", &dev, &|p| !p.starts_with(r"C:\Program Files")).unwrap();
-        assert_eq!(py, Path::new(r"C:\src\freefall\.venv\Scripts\python.exe"));
-        assert_eq!(args[0], "-B");
-        assert!(
-            brain_launch(exe, "x", &none, &|_| false).is_none(),
-            "nothing found: say so, start nothing"
-        );
-        assert!(
-            brain_launch(exe, "x", &dev, &|_| false).is_none(),
-            "a missing python is not run"
-        );
     }
 
     #[test]
