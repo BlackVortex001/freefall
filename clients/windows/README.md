@@ -52,7 +52,8 @@ menu-bar popover:
   right-click for Quit. Closing the window only hides it.
 - **Ask field and history.** Type a request and press Enter; replies,
   results and errors are listed below it. Stop ends the task.
-- **Mode.** Background (the default), Dry-run and Guide; Drive appears only
+- **Mode.** Dry-run (the default: nothing acts until you pick another mode),
+  Background and Guide; Drive appears only
   after "Allow Drive mode" is checked, saved and confirmed once.
 - **Confirmations.** When the brain asks before a send, delete, payment or
   password, a small window counts down (3 s, as the macOS default). Now does
@@ -62,7 +63,10 @@ menu-bar popover:
   command acts, before it runs; hidden when the task ends.
 - **Push to talk.** Hold Ctrl+Space (Ctrl+Shift+Space when another program
   has Ctrl+Space) to talk; the default microphone is recorded as PCM16 at
-  24 kHz while the keys are held, then the brain transcribes it.
+  24 kHz while the keys are held, then the brain transcribes it. With an
+  OpenAI key saved, the app names OpenAI speech
+  (`--stt openai:gpt-4o-mini-transcribe`) to the brain it starts and says so
+  in the window; without one, push to talk is off.
 - **Model and key.** The model (`vendor:model`, `fake:demo` by default) is
   saved in `%APPDATA%\Freefall\app.txt`; the key goes to Windows Credential
   Manager as `Freefall:<ENV NAME>` and is handed only to the brain this app

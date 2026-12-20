@@ -17,10 +17,10 @@ use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLOR_BTNFACE, CreateBitmap, CreateDIBSection, CreatePen,
-    CreateSolidBrush, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DeleteObject, Ellipse, EndPaint, FillRect, GetStockObject,
-    HBRUSH, InvalidateRect, LineTo, MoveToEx, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, Rectangle, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT, TextOutW,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, COLOR_BTNFACE, CreateBitmap, CreateDIBSection,
+    CreateFontIndirectW, CreatePen, CreateSolidBrush, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DeleteObject, Ellipse,
+    EndPaint, FillRect, GetStockObject, HBRUSH, HGDIOBJ, InvalidateRect, LineTo, MoveToEx, NULL_BRUSH, PAINTSTRUCT,
+    PS_SOLID, Rectangle, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -35,6 +35,7 @@ use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInst
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::{EM_REPLACESEL, EM_SETSEL};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_CONTROL, VK_SPACE,
 };
@@ -170,13 +171,16 @@ fn write_key(env: &str, key: &str) -> Result<(), String> {
 /// The brain for a session: the one the shared launcher (`brain::ensure_for`,
 /// as `freefall-windows`) finds or starts. A brain it starts gets a fresh
 /// owner token it must prove before any frame is sent, `--only-named-hosted`,
-/// the saved model and only that model's key; it stops when the app exits.
+/// the saved model and its key, and, when an OpenAI key is saved, that key
+/// and OpenAI speech named with `--stt` for push to talk; it stops when the
+/// app exits.
 /// A brain someone else started is used as it is, unverified, and said so.
 fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     ui(ToUi::Status("Connecting to the brain".into()));
+    let speech = read_key("OPENAI_API_KEY").is_some();
     let ensured = brain::ensure_for(
         app::BRAIN_URL,
         &exe,
@@ -189,11 +193,22 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured
                     cmd.env(env, key);
                 }
             }
+            if speech {
+                cmd.arg("--stt").arg(app::SPEECH_MODEL);
+            }
             cmd.creation_flags(CREATE_NO_WINDOW);
         },
     )?;
     match &ensured.started {
-        Some(started) => started.notes().into_iter().for_each(|n| ui(ToUi::Line(n))),
+        Some(started) => {
+            started.notes().into_iter().for_each(|n| ui(ToUi::Line(n)));
+            if speech {
+                ui(ToUi::Line(format!(
+                    "Push to talk: your voice goes to OpenAI ({}) while you hold the talk keys.",
+                    app::SPEECH_MODEL
+                )));
+            }
+        }
         None => ui(ToUi::Line(
             "brain not verified: this app did not start the brain. Quit any other Freefall brain to let the app start its own."
                 .into(),
@@ -606,7 +621,76 @@ fn wide(s: &str) -> HSTRING {
     HSTRING::from(s)
 }
 
+/// `v` pixels at 96 DPI (100 %), at `dpi`.
+fn scale(v: i32, dpi: u32) -> i32 {
+    v * dpi.max(96) as i32 / 96
+}
+
+/// Windows' message font (Segoe UI) at `dpi`, made once.
+/// shortcut: a window moved to a monitor with another scale keeps this size; handle WM_DPICHANGED if that matters.
+fn ui_font(dpi: u32) -> HGDIOBJ {
+    static FONT: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    let font = *FONT.get_or_init(|| {
+        let mut m = NONCLIENTMETRICSW {
+            cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: m is a NONCLIENTMETRICSW with its size set; the font lives as long as the app.
+        unsafe {
+            if SystemParametersInfoForDpi(
+                SPI_GETNONCLIENTMETRICS.0,
+                m.cbSize,
+                Some(&mut m as *mut _ as *mut _),
+                0,
+                dpi,
+            )
+            .is_ok()
+            {
+                CreateFontIndirectW(&m.lfMessageFont).0 as isize
+            } else {
+                0
+            }
+        }
+    });
+    if font == 0 {
+        // SAFETY: the stock GUI font, never deleted.
+        unsafe { GetStockObject(DEFAULT_GUI_FONT) }
+    } else {
+        HGDIOBJ(font as *mut _)
+    }
+}
+
+/// Sizes a top-level window so its client area is `w`x`h` at 96 DPI, scaled
+/// to its monitor (the title bar grows with the scale too).
+fn fit(h: HWND, w: i32, hh: i32) {
+    // SAFETY: plain queries and a resize of our own window.
+    unsafe {
+        let dpi = GetDpiForWindow(h);
+        let style = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: scale(w, dpi),
+            bottom: scale(hh, dpi),
+        };
+        let _ = AdjustWindowRectExForDpi(&mut r, style, false, ex, dpi);
+        let _ = SetWindowPos(
+            h,
+            None,
+            0,
+            0,
+            r.right - r.left,
+            r.bottom - r.top,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// A child control; `r` is in pixels at 96 DPI and scaled to the parent's monitor.
 fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_STYLE, r: [i32; 4], id: i32) -> HWND {
+    // SAFETY: a plain query on our own window.
+    let dpi = unsafe { GetDpiForWindow(parent) };
     // SAFETY: a child window of our own top-level window.
     let h = unsafe {
         CreateWindowExW(
@@ -614,10 +698,10 @@ fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_ST
             class,
             &wide(text),
             WINDOW_STYLE(style) | WS_CHILD | WS_VISIBLE,
-            r[0],
-            r[1],
-            r[2],
-            r[3],
+            scale(r[0], dpi),
+            scale(r[1], dpi),
+            scale(r[2], dpi),
+            scale(r[3], dpi),
             Some(parent),
             Some(HMENU(id as usize as *mut _)),
             None,
@@ -625,11 +709,9 @@ fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_ST
         )
     }
     .unwrap_or_default();
-    // SAFETY: the stock GUI font, never deleted.
-    unsafe {
-        let font = GetStockObject(DEFAULT_GUI_FONT);
-        SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
-    }
+    let font = ui_font(dpi);
+    // SAFETY: a control of ours; the font is never deleted.
+    unsafe { SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1))) };
     h
 }
 
@@ -886,7 +968,7 @@ fn save_from_window(ui: &mut Ui) {
         let _ = ui.voice.send(None);
     }
     if !drive && s.mode == Mode::Drive {
-        s.mode = Mode::Background;
+        s.mode = Mode::DryRun;
     }
     save_settings(&s);
     fill_modes(item(ui.main, ID_MODE), &s);
@@ -1401,6 +1483,7 @@ fn run_inner() -> Result<(), String> {
         [CW_USEDEFAULT, 0, 492, 522],
         None,
     )?;
+    fit(main, 476, 488);
     let confirm = window(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         w!("FreefallConfirm"),
@@ -1409,6 +1492,7 @@ fn run_inner() -> Result<(), String> {
         [40, 40, 420, 110],
         Some(main),
     )?;
+    fit(confirm, 416, 88);
     control(
         confirm,
         w!("STATIC"),

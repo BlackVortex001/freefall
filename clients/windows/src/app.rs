@@ -17,6 +17,10 @@ pub const DEMO_MODEL: &str = "fake:demo";
 pub const COUNTDOWN_S: f64 = 3.0;
 /// Where saved keys live in Windows Credential Manager: `Freefall:<ENV NAME>`.
 pub const CREDENTIAL_PREFIX: &str = "Freefall:";
+/// Push-to-talk speech when an OpenAI key is saved. Named to the brain with
+/// `--stt`: it started with `--only-named-hosted`, so it sends voice only to a
+/// service it was told.
+pub const SPEECH_MODEL: &str = "openai:gpt-4o-mini-transcribe";
 
 /// Worker thread -> window.
 #[derive(Debug)]
@@ -79,7 +83,8 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             model: DEMO_MODEL.into(),
-            mode: Mode::Background,
+            // Dry-run until the person picks a mode that acts.
+            mode: Mode::DryRun,
             drive_allowed: false,
             speak: false,
             private: String::new(),
@@ -104,7 +109,7 @@ impl Settings {
             }
         }
         if s.mode == Mode::Drive && !s.drive_allowed {
-            s.mode = Mode::Background;
+            s.mode = Mode::DryRun;
         }
         s
     }
@@ -339,7 +344,7 @@ pub fn shell_surface(class: &str) -> bool {
 
 /// The modes the window offers; Drive only after the person allowed it.
 pub fn modes(drive_allowed: bool) -> Vec<Mode> {
-    let mut m = vec![Mode::Background, Mode::DryRun, Mode::Guide];
+    let mut m = vec![Mode::DryRun, Mode::Background, Mode::Guide];
     if drive_allowed {
         m.push(Mode::Drive);
     }
@@ -460,7 +465,7 @@ mod tests {
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(""), Settings::default());
         let sneaky = Settings::parse("mode=drive\ndrive_allowed=false\n");
-        assert_eq!(sneaky.mode, Mode::Background, "Drive needs its own consent");
+        assert_eq!(sneaky.mode, Mode::DryRun, "Drive needs its own consent");
         assert!(!s.needs_disclosure());
         let other = Settings {
             model: "openai:gpt-6".into(),
@@ -472,7 +477,10 @@ mod tests {
 
     #[test]
     fn background_works_in_the_private_app_or_the_app_in_front() {
-        let mut s = Settings::default();
+        let mut s = Settings {
+            mode: Mode::Background,
+            ..Settings::default()
+        };
         assert_eq!(choose_target(&s, Some(7)), TargetChoice::Front(7));
         assert_eq!(choose_target(&s, None), TargetChoice::Missing);
         s.private = " notepad ".into();
@@ -546,6 +554,11 @@ mod tests {
     fn drive_is_offered_only_when_allowed() {
         assert!(!modes(false).contains(&Mode::Drive));
         assert_eq!(modes(true).last(), Some(&Mode::Drive));
-        assert_eq!(modes(false)[0], Mode::Background, "the app default, as on macOS");
+        assert_eq!(
+            modes(false)[0],
+            Mode::DryRun,
+            "the app default: it acts only once the person picks a mode that does"
+        );
+        assert_eq!(Settings::default().mode, Mode::DryRun);
     }
 }
