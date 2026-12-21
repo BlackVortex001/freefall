@@ -130,6 +130,14 @@ SYSTEM_PROMPT = _platform_prompt()
 _MAC_SPOTLIGHT_LINE = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+tab switches apps."""
 _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write open "Name" (open "Safari", open "TextEdit", open "Downloads"). Never use Spotlight (cmd+space) or cmd+tab for that: system-wide shortcuts do not reach the app you are working in.
 - Prefer keyboard shortcuts inside an app: cmd+l focuses a browser address bar, cmd+t opens a new tab, cmd+n a new window or document."""
+# The Windows app opens Start menu apps and links in Drive (capability
+# `open`); it asks the person before a link. Without it, Start stays.
+_WINDOWS_START_LINE = """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
+_WINDOWS_OPEN_LINES = """- To open an app from the Start menu, write open "Name" (open "Microsoft Edge", open "Notepad"); for a web page, open "https://..." opens it in the default browser once the person agrees. Use ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
+WINDOWS_OPEN_COMMAND_LINE = (
+    'open "https://example.com" (the person agrees first, then it opens in their browser)\n'
+    'open "Name"               (open a Start menu app: open "Microsoft Edge")\n'
+)
 OPEN_COMMAND_LINE = (
     'open "https://example.com" or open "mailto:user@example.com" (draft only, never sends; encode spaces as %20)\n'
     'open "Name"               (open an app or folder, or switch to an app: open "Safari")\n'
@@ -261,11 +269,15 @@ def system_prompt(
     app_client: bool = False,
     draw: bool = True,
     draw_visible: bool = False,
+    open_command: bool = False,
 ) -> str:
     """The planner prompt in the coordinate space the model writes.
 
     app_client: the Freefall app executes the lines (it has `open "Name"`):
     on macOS the prompt lists it and stops suggesting Spotlight.
+
+    open_command: a Windows client runs `open` (capability `open`, Drive):
+    the prompt lists it. macOS needs only app_client.
 
     pointer: add the `point "..."` line. Its instruction carries no
     coordinates, so it reads the same in every space.
@@ -285,6 +297,10 @@ def system_prompt(
     if app_client and not guide and platform == "macos":
         prompt = prompt.replace(_MAC_SPOTLIGHT_LINE, _MAC_OPEN_LINES).replace(
             "wait MS ", OPEN_COMMAND_LINE + "wait MS ", 1
+        )
+    elif app_client and open_command and not guide and platform == "windows":
+        prompt = prompt.replace(_WINDOWS_START_LINE, _WINDOWS_OPEN_LINES).replace(
+            "wait MS ", WINDOWS_OPEN_COMMAND_LINE + "wait MS ", 1
         )
     if not draw:
         prompt = prompt.replace(DRAW_SECTION, "")

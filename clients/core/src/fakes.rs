@@ -108,6 +108,8 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    /// Every `open` that reached the backend.
+    pub opened: Rc<RefCell<Vec<crate::open::OpenTarget>>>,
 }
 
 impl Input for FakeInput {
@@ -141,6 +143,13 @@ impl Input for FakeInput {
     }
     fn held(&self) -> Vec<String> {
         self.held.borrow().names()
+    }
+    fn open(&mut self, target: &crate::open::OpenTarget) -> Result<String, String> {
+        self.opened.borrow_mut().push(target.clone());
+        Ok(match target {
+            crate::open::OpenTarget::App(name) => name.clone(),
+            crate::open::OpenTarget::Link { .. } => "Browser".into(),
+        })
     }
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         let ups = self.held.borrow().release_events();
@@ -185,6 +194,7 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub opened: Rc<RefCell<Vec<crate::open::OpenTarget>>>,
 }
 
 /// Fake backends. `target` makes the fake capture report frames from that
@@ -213,6 +223,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
+        opened: input.opened.clone(),
     };
     (
         Backends {

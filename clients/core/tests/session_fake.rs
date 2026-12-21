@@ -851,6 +851,153 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
 }
 
 #[test]
+fn open_runs_in_drive_and_a_link_only_after_a_yes() {
+    use freefall_client_core::open::OpenTarget;
+    let start = |answer: bool| {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        cfg.open = true;
+        cfg.confirm = ConfirmPolicy::Ask;
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.set_confirm_asker(Box::new(move |r| {
+            assert!(
+                r.summary.starts_with("Open example.com ("),
+                "the host is named: {}",
+                r.summary
+            );
+            answer
+        }));
+        c.start(Duration::from_secs(1)).unwrap();
+        let create = brain.expect("session.create");
+        assert!(create["capabilities"].as_array().unwrap().contains(&json!("open")));
+        assert!(c.capture_once().unwrap());
+        while !brain.idle() {}
+        (c, brain, h)
+    };
+    let (mut c, mut brain, h) = start(true);
+    let r = command(&mut brain, &mut c, json!([cmd("c1", r#"open "Microsoft Edge""#)]));
+    assert_eq!(
+        r[0]["observed"],
+        json!({"via": "workspace", "open": "app", "opened_app": "Microsoft Edge"})
+    );
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([cmd("c2", r#"open "https://Example.com/a""#)]),
+    );
+    assert_eq!(r[0]["observed"]["open"], json!("url"));
+    let r = command(&mut brain, &mut c, json!([cmd("c3", r#"open "file:///C:/x.exe""#)]));
+    assert!(r[0]["error"].as_str().unwrap().starts_with("bad_command"));
+    assert_eq!(
+        *h.opened.borrow(),
+        vec![
+            OpenTarget::App("Microsoft Edge".into()),
+            OpenTarget::Link {
+                url: "https://example.com/a".into(),
+                host: "example.com".into()
+            }
+        ]
+    );
+    // No: nothing opens.
+    let (mut c, mut brain, h) = start(false);
+    let r = command(&mut brain, &mut c, json!([cmd("c1", r#"open "https://example.com/""#)]));
+    assert_eq!(
+        r[0]["error"],
+        json!("bad_command: the person did not agree to open this link")
+    );
+    assert!(h.opened.borrow().is_empty());
+}
+
+/// Clicking Now is the answer, not a takeover; Esc while the question is
+/// up still interrupts, and the command is answered once.
+#[test]
+fn clicking_now_opens_the_link_and_esc_does_not() {
+    for (during, opens) in [(vec![CLICK], true), (vec![esc(1.0), esc(1.1)], false)] {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        cfg.open = true;
+        cfg.confirm = ConfirmPolicy::Ask;
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.set_confirm_asker(Box::new(|_| true));
+        c.start(Duration::from_secs(1)).unwrap();
+        brain.expect("session.create");
+        assert!(c.capture_once().unwrap());
+        while !brain.idle() {}
+        // Polls: before the command, before the question, after it.
+        c.set_user_monitor(monitor(vec![vec![], vec![], during]));
+        brain.say(
+            "computer.commands",
+            json!({ "cmds": [cmd("c1", r#"open "https://example.com/""#)] }),
+        );
+        c.pump(T).unwrap();
+        let (mut answers, mut nacked) = (0, false);
+        while let Some(Incoming::Text(m)) = brain.0.recv(Duration::from_millis(50)).unwrap() {
+            let m: Value = serde_json::from_str(&m).unwrap();
+            if m["type"] == json!("computer.command.results") {
+                answers += m["data"]["results"].as_array().unwrap().len();
+            }
+            nacked |= m["type"] == json!("computer.input.nack");
+        }
+        assert_eq!(nacked, !opens, "Esc is reported as usual");
+        assert_eq!(answers, 1, "one answer per command");
+        assert_eq!(h.opened.borrow().len(), usize::from(opens));
+    }
+}
+
+#[test]
+fn open_never_runs_outside_drive_and_is_not_announced_without_a_launcher() {
+    for (mode, open) in [(Mode::Background, true), (Mode::DryRun, true), (Mode::Drive, false)] {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, h) = fakes::backends(Some(APP));
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.mode = mode;
+        cfg.drive_consent = mode == Mode::Drive;
+        cfg.open = open;
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: APP,
+            name: "FixtureApp".into(),
+        };
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.start(Duration::from_secs(1)).unwrap();
+        let create = brain.expect("session.create");
+        let caps = create["capabilities"].as_array().unwrap().clone();
+        assert_eq!(caps.contains(&json!("open")), open, "{mode:?}");
+        assert!(c.capture_once().unwrap());
+        while !brain.idle() {}
+        let line = |l: &str| json!([{"cmd_id": "c1", "line": l, "frame_seq": 1, "mode": mode.as_str()}]);
+        let r = command(&mut brain, &mut c, line(r#"open "FixtureApp""#));
+        match (mode, open) {
+            (Mode::Background, _) => assert_eq!(
+                r[0]["error"],
+                json!("bad_command: Private mode never opens apps or links")
+            ),
+            (Mode::DryRun, _) => assert_eq!(r[0]["observed"]["via"], json!("dry-run")),
+            _ => assert_eq!(
+                r[0]["error"],
+                json!("bad_command: this client cannot open apps or folders yet")
+            ),
+        }
+        // Private mode: never another app, never a link.
+        let r = command(&mut brain, &mut c, line(r#"open "https://example.com/""#));
+        assert_eq!(r[0]["error"], json!("off_target_app"));
+        assert!(h.opened.borrow().is_empty());
+    }
+}
+
+#[test]
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);
     let other = TargetBinding { pid: 7, start_time: 7 };

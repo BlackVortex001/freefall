@@ -85,3 +85,10 @@ confirmation and client acknowledgment. An unresolved step passes the
 original request and progress to the configured planner. A denial, a stop
 or an uncertain acknowledgment ends the run. Guide never acts. Clients
 without this capability keep the ordinary task flow.
+
+`open`: a Windows or Linux client runs `open "<app or link>"` lines (the
+macOS app always has). The brain offers `open` to the planner, and runs
+instant `open` requests, only for a client that sends this capability, and
+only in Drive. The Windows app opens Start menu apps without arguments and
+http/https links in the default browser after the person agrees; it refuses
+anything else with `bad_command`.

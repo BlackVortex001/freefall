@@ -281,6 +281,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         cfg.mode = settings.mode;
         cfg.drive_consent = settings.drive_allowed && settings.mode == Mode::Drive;
         cfg.confirm = ConfirmPolicy::Ask;
+        cfg.open = true; // Start menu apps and links, in Drive (the core checks)
         cfg.owner_token = ensured.owner_token.clone();
         let t = WsTransport::connect(&ensured.url, Duration::from_secs(5))?;
         let backends = win::backends(target.map(|(b, _)| *b), settings.mode == Mode::Background)?;
@@ -1055,8 +1056,8 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
 }
 
 fn answer_confirm(ui: &mut Ui, approved: bool) {
-    if let Some((reply, _, _)) = ui.pending.take() {
-        let _ = reply.send(approved);
+    if let Some((reply, until, _)) = ui.pending.take() {
+        let _ = reply.send(approved && Instant::now() < until); // a late Now is no
     }
     // SAFETY: our own windows.
     unsafe {

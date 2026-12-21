@@ -98,6 +98,9 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 
 /// Capabilities this skeleton implements. `live` and `voice.out` come later.
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
+/// Sent by a client that runs `open` lines (the Windows app): the brain
+/// offers `open` to the planner in Drive only for such a client.
+pub const CAP_OPEN: &str = "open";
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]

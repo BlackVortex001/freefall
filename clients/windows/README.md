@@ -55,6 +55,16 @@ menu-bar popover:
 - **Mode.** Dry-run (the default: nothing acts until you pick another mode),
   Background and Guide; Drive appears only
   after "Allow Drive mode" is checked, saved and confirmed once.
+- **Open.** In Drive only, the model can write `open "Microsoft Edge"` or
+  `open "https://..."` (session.create capability `open`). An app opens
+  from the Start menu: a Store app by its id, or a shortcut only when it
+  points at an `.exe` on a local fixed disk with no arguments (that `.exe`
+  starts alone; shells, script hosts and installers never open this way).
+  An exact name wins, else the one name that contains it; several match:
+  refused with the names. A link must be http(s) to a named host (no IP,
+  no localhost, no user info) and opens in the default browser only after
+  Now in the confirmation window. Background, Guide and Private mode never
+  open; Dry-run plans it.
 - **Confirmations.** When the brain asks before a send, delete, payment or
   password, a small window counts down (3 s, as the macOS default). Now does
   it; Cancel, closing the window or the end of the countdown does not.

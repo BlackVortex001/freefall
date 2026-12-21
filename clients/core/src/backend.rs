@@ -74,6 +74,12 @@ pub trait Input {
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+    /// `open` in Drive, after the person agreed to a link: a Start menu app
+    /// or a checked link (`open::parse`). Returns the name of what opened.
+    /// A client without a launcher keeps this refusal.
+    fn open(&mut self, _target: &crate::open::OpenTarget) -> Result<String, String> {
+        Err("bad_command: this client cannot open apps or links".into())
+    }
     /// Let go as a stop does (Esc twice, takeover, a failed post, exit): a
     /// held mouse button first goes back to where it went down
     /// (`Held::let_go_events`), so the control it was dragged onto does not

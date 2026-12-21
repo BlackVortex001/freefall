@@ -1028,6 +1028,7 @@ class Session:
                 # draws (capability `draw`) gets shapes, cards and ink.
                 draw="draw" in self.capabilities and not self.local,
                 draw_visible="draw.visible" in self.capabilities and not self.local,
+                open_command=self.opens_off_mac(self.mode),
             ),
         )
         if planning and not self.local and self.mode == "background" and resolve_platform(self.platform) == "macos":
@@ -1119,6 +1120,14 @@ class Session:
             intent = instant.match(
                 text, last_scroll=self.last_scroll, now=self.clock.now(), platform=self.platform, app=app
             )
+            if (
+                intent is not None
+                and intent.kind == "open"
+                and not self.local
+                and resolve_platform(self.platform) != "macos"
+                and not self.opens_off_mac(mode or self.mode)
+            ):
+                intent = None  # a client that cannot open: the planner finds another way
             if intent is not None:
                 return self.start_instant(text, intent, mode, decider, user=user)
         self.require_key(provider or self.cfg.provider)
@@ -1324,6 +1333,12 @@ class Session:
         "no_change": "scrolled, but nothing on screen moved. Point at what should scroll and say it again.",
         "unchecked": "scroll sent, but no new screen frame came to check that anything moved.",
     }
+
+    def opens_off_mac(self, mode) -> bool:
+        """A Windows or Linux app runs `open` only when it says so (capability
+        `open`), only in Drive and never in Private mode (one shared app). The
+        macOS app opens in every mode."""
+        return not self.local and "open" in self.capabilities and mode == "drive" and not self.private_capture
 
     def start_instant(self, text, intent, mode=None, decider=None, user=False):
         """Run an instant command as a task of its own (src/freefall/instant.py)."""

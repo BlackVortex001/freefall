@@ -14,11 +14,12 @@ use serde_json::{Value, json};
 use crate::backend::{AxAction, Backends};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
+use crate::open::{self, OpenTarget};
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -36,6 +37,9 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// This client runs `open` (Start menu apps, links after the person
+    /// agrees) in Drive: session.create says so (capability `open`).
+    pub open: bool,
 }
 
 impl ClientConfig {
@@ -48,6 +52,7 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            open: false,
         }
     }
 }
@@ -230,6 +235,9 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.cfg.open {
+            capabilities.push(CAP_OPEN.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -515,8 +523,12 @@ impl<T: Transport> Client<T> {
                 }
             }
             let result = self.execute(&c);
-            self.finished.push(result);
-            self.queue.pop_front();
+            // A stop while it ran (Esc twice during a question) already
+            // answered for it and emptied the queue: answer once.
+            if self.queue.front().is_some_and(|f| f.cmd_id == c.cmd_id) {
+                self.finished.push(result);
+                self.queue.pop_front();
+            }
         }
         self.send_results()
     }
@@ -706,19 +718,55 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
+    /// that app (`Notepad` is `notepad.exe`) and no link. Dry-run plans it. A
+    /// client with a launcher (`cfg.open`) opens in Drive only: a Start menu
+    /// app, or an http(s) link once the person said yes to that link (never
+    /// by policy alone). Esc twice or a takeover while they decide is a no.
+    fn open(&mut self, name: &str) -> Result<Value, String> {
+        let target = open::parse(name)?;
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
-        {
-            return Err("off_target_app".into());
+        if let CaptureScope::Private { name: private, .. } = &self.cfg.scope {
+            match &target {
+                OpenTarget::App(a) if app(a) == app(private) => {}
+                _ => return Err("off_target_app".into()),
+            }
         }
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        if !self.cfg.open {
+            return Err("bad_command: this client cannot open apps or folders yet".into());
+        }
+        if matches!(self.cfg.scope, CaptureScope::Private { .. }) {
+            return Err("bad_command: Private mode never opens apps or links".into());
+        }
+        if self.cfg.mode != Mode::Drive {
+            return Err("bad_command: open works in Drive mode only".into());
+        }
+        if let OpenTarget::Link { url, host } = &target {
+            let ask = ConfirmRequest {
+                confirm_id: "open-link".into(),
+                cmd_id: None,
+                summary: format!("Open {host} ({url})"),
+                countdown_s: 10.0,
+            };
+            // What the person did before the question still counts as usual.
+            if self.poll_user()? != Decision::Ignore || self.stopped {
+                return Err("bad_command: interrupted by the user".into());
+            }
+            let mut yes = self.cfg.confirm == ConfirmPolicy::Ask && self.asker.as_mut().is_some_and(|a| a(&ask));
+            // Moving to Now and clicking it are the answer, not a takeover;
+            // An Esc while the question was up still interrupts.
+            if self.escape_since()? {
+                yes = false;
+            }
+            self.log.push(format!("open link {yes}: {url}"));
+            if !yes {
+                return Err("bad_command: the person did not agree to open this link".into());
+            }
+        }
+        let opened = self.b.input.open(&target)?;
+        Ok(json!({ "via": "workspace", "open": target.kind(), "opened_app": opened }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -799,6 +847,19 @@ impl<T: Transport> Client<T> {
     /// flight or the agent holds a key or button, and not in background or
     /// guide mode (the user keeps working elsewhere there). Esc twice applies
     /// in every mode. Both let go of whatever the agent holds.
+    /// After a question the person answered with the pointer or keys: the
+    /// clicks and moves were the answer; an Esc counts as usual (interrupt,
+    /// or stop everything when it is the second).
+    fn escape_since(&mut self) -> Result<bool, String> {
+        let events = self.monitor.as_mut().map(|m| m()).unwrap_or_default();
+        for e in events {
+            if matches!(e.kind, UserEventKind::KeyDown { escape: true }) && self.on_user_event(e)? != Decision::Ignore {
+                return Ok(true);
+            }
+        }
+        Ok(self.stopped)
+    }
+
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());

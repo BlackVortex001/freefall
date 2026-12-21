@@ -49,3 +49,6 @@ jobs:
             clients/target/release/freefall-app.exe
           if-no-files-found: error
           retention-days: 14
+      - name: Launcher tests on real Windows (open)
+        shell: bash
+        run: cargo test --manifest-path clients/Cargo.toml -p freefall-windows --lib win::launch -- --nocapture

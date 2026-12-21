@@ -297,6 +297,10 @@ impl Input for WinInput {
         self.held.names()
     }
 
+    fn open(&mut self, target: &freefall_client_core::open::OpenTarget) -> Result<String, String> {
+        super::launch::open(target)
+    }
+
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::release_records)
     }
