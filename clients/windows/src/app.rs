@@ -131,9 +131,22 @@ impl Settings {
         provider_name(&self.model)
     }
 
-    /// The one-time disclosure must be accepted (again when the provider changes).
-    pub fn needs_disclosure(&self) -> bool {
-        self.disclosed_to.as_deref() != Some(self.provider().as_str())
+    /// Everyone who gets something: the model's company, and OpenAI for the
+    /// voice when push to talk goes to OpenAI speech (`speech`: an OpenAI
+    /// key is saved, so the app names SPEECH_MODEL to the brain).
+    pub fn audience(&self, speech: bool) -> String {
+        let p = self.provider();
+        if speech && p != "OpenAI" {
+            format!("{p}, and OpenAI for your voice")
+        } else {
+            p
+        }
+    }
+
+    /// The one-time disclosure must be accepted, before a typed ask or push
+    /// to talk, and again when who gets the data changes.
+    pub fn needs_disclosure(&self, speech: bool) -> bool {
+        self.disclosed_to.as_deref() != Some(self.audience(speech).as_str())
     }
 }
 
@@ -466,12 +479,15 @@ mod tests {
         assert_eq!(Settings::parse(""), Settings::default());
         let sneaky = Settings::parse("mode=drive\ndrive_allowed=false\n");
         assert_eq!(sneaky.mode, Mode::DryRun, "Drive needs its own consent");
-        assert!(!s.needs_disclosure());
+        assert!(!s.needs_disclosure(false));
+        assert!(s.needs_disclosure(true), "voice to OpenAI is asked about too");
+        assert_eq!(s.audience(true), "OpenRouter, and OpenAI for your voice");
         let other = Settings {
             model: "openai:gpt-6".into(),
             ..s
         };
-        assert!(other.needs_disclosure(), "a new provider is asked again");
+        assert!(other.needs_disclosure(false), "a new provider is asked again");
+        assert_eq!(other.audience(true), "OpenAI", "named once when it gets everything");
         assert!(disclosure("OpenAI").contains("your screen, your voice"));
     }
 

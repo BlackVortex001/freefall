@@ -66,7 +66,11 @@ menu-bar popover:
   24 kHz while the keys are held, then the brain transcribes it. With an
   OpenAI key saved, the app names OpenAI speech
   (`--stt openai:gpt-4o-mini-transcribe`) to the brain it starts and says so
-  in the window; without one, push to talk is off.
+  in the window; without one, push to talk is off. Like a typed ask, the
+  first press asks first and records nothing: the disclosure names every
+  company that gets something ("OpenRouter, and OpenAI for your voice"),
+  and is asked again when that changes. As on macOS, the app's speech
+  choice replaces an `stt` set in the config file.
 - **Model and key.** The model (`vendor:model`, `fake:demo` by default) is
   saved in `%APPDATA%\Freefall\app.txt`; the key goes to Windows Credential
   Manager as `Freefall:<ENV NAME>` and is handed only to the brain this app

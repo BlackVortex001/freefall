@@ -570,6 +570,13 @@ fn talk_start(ui: &mut Ui) {
         return;
     }
     note_front(ui);
+    if ui.settings.needs_disclosure(read_key("OPENAI_API_KEY").is_some()) {
+        // Nothing is recorded before the person accepts; they press the keys again.
+        if disclosed(ui) {
+            append_history(ui.main, "Hold the talk keys again to talk.");
+        }
+        return;
+    }
     let _ = ui.voice.send(None); // the talk keys stop a spoken reply, as on macOS
     let _ = ui.worker.send(ToWorker::Target(ui.front));
     let stop = Arc::new(AtomicBool::new(false));
@@ -982,6 +989,22 @@ fn message_box(owner: HWND, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_R
     unsafe { MessageBoxW(Some(owner), &wide(text), w!("Freefall"), style | MB_SETFOREGROUND) }
 }
 
+/// The disclosure, asked once before anything is sent (a typed ask or push
+/// to talk) and again when who gets the data changes. False: the person said no.
+fn disclosed(ui: &mut Ui) -> bool {
+    let speech = read_key("OPENAI_API_KEY").is_some();
+    if !ui.settings.needs_disclosure(speech) {
+        return true;
+    }
+    let audience = ui.settings.audience(speech);
+    if message_box(ui.main, &app::disclosure(&audience), MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
+        return false;
+    }
+    ui.settings.disclosed_to = Some(audience);
+    save_settings(&ui.settings);
+    true
+}
+
 fn on_command(ui: &mut Ui, id: i32, code: u32) {
     match id {
         ID_SEND => {
@@ -989,13 +1012,8 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             if text.is_empty() {
                 return;
             }
-            if ui.settings.needs_disclosure() {
-                let provider = ui.settings.provider();
-                if message_box(ui.main, &app::disclosure(&provider), MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
-                    return;
-                }
-                ui.settings.disclosed_to = Some(provider);
-                save_settings(&ui.settings);
+            if !disclosed(ui) {
+                return;
             }
             set_text(ui.main, ID_ASK, "");
             append_history(ui.main, &format!("> {text}"));
