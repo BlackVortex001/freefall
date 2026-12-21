@@ -13,6 +13,17 @@ use freefall_client_core::protocol::{BrainEvent, Mode};
 pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
 /// The model when none is saved: the scripted demo, no key and no network.
 pub const DEMO_MODEL: &str = "fake:demo";
+/// The Model list: each vendor's default in the macOS app (BrainLaunch
+/// providers), plus gpt-6.1-terra; any other `vendor:model` can be typed.
+pub const MODELS: &[&str] = &[
+    "openrouter:anthropic/claude-haiku-5.5",
+    "openai:gpt-6-luna",
+    "openai:gpt-6.1-terra",
+    "anthropic:claude-haiku-5-5",
+    "gemini:gemini-3.1-flash-lite",
+    "deepseek:deepseek-flash",
+    DEMO_MODEL,
+];
 /// Confirmation countdown, seconds: as the macOS app (Settings > Safety, 1-10, default 3).
 pub const COUNTDOWN_S: f64 = 3.0;
 /// Where saved keys live in Windows Credential Manager: `Freefall:<ENV NAME>`.
@@ -452,6 +463,18 @@ mod tests {
         let t = countdown_text("Press Search", 2.2);
         assert!(t.starts_with("Press Search in 3 s"), "{t}");
         assert!(t.contains("otherwise Freefall does not"), "{t}");
+    }
+
+    #[test]
+    fn every_listed_model_has_a_known_key_or_needs_none() {
+        for m in MODELS {
+            assert!(m.contains(':'), "{m}");
+            assert!(key_env(m).is_some() || m.starts_with("fake:"), "{m}");
+        }
+        assert!(
+            MODELS.contains(&Settings::default().model.as_str()),
+            "the first-run model is listed"
+        );
     }
 
     #[test]

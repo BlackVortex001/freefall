@@ -825,21 +825,34 @@ fn build_main(h: HWND, s: &Settings, talk_keys: &str) {
     control(
         h,
         w!("STATIC"),
-        "Model (vendor:model, or fake:demo with no key)",
+        "Model: pick one, or type any vendor:model (fake:demo needs no key)",
         0,
         Default::default(),
         [12, 276, 452, 18],
         0,
     );
-    control(
+    // An editable list: the usual models, and any other typed in.
+    let models = control(
         h,
-        w!("EDIT"),
-        &s.model,
-        es | WS_TABSTOP.0 | WS_BORDER.0,
+        w!("COMBOBOX"),
+        "",
+        (CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32 | WS_TABSTOP.0 | WS_VSCROLL.0,
         Default::default(),
-        [12, 296, 452, 24],
+        [12, 296, 452, 200],
         ID_MODEL,
     );
+    // SAFETY: a combo box of ours; the strings are copied.
+    unsafe {
+        for m in app::MODELS {
+            SendMessageW(
+                models,
+                CB_ADDSTRING,
+                Some(WPARAM(0)),
+                Some(LPARAM(wide(m).as_ptr() as isize)),
+            );
+        }
+        let _ = SetWindowTextW(models, &wide(&s.model));
+    }
     control(
         h,
         w!("STATIC"),
