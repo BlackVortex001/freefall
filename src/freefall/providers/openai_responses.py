@@ -70,6 +70,7 @@ class OpenAIResponses:
                         retry_after=parse_retry_after(response.headers.get("retry-after")),
                     )
                 saw_event = False
+                got_text = False
                 async for line in response.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -85,12 +86,15 @@ class OpenAIResponses:
                     kind = event.get("type") if isinstance(event, dict) else None
                     if kind == "response.output_text.delta":
                         self.timing.mark_token()
+                        got_text = True
                         yield event["delta"]
                     elif kind == "response.completed":
                         self.timing.mark_done()
                         usage = event["response"].get("usage") or {}
                         self.timing.input_tokens = usage.get("input_tokens")
                         self.timing.output_tokens = usage.get("output_tokens")
+                        if not got_text:
+                            raise ProviderError(_no_text_reason(event["response"]))
                         return
                     elif kind in (
                         "error",
@@ -103,6 +107,34 @@ class OpenAIResponses:
                     kind = response.headers.get("content-type", "").split(";")[0] or "no content type"
                     raise ProviderError(f"{host} sent no stream events (reply type {kind})")
                 raise ProviderError("Responses stream ended prematurely")
+
+
+def _no_text_reason(response: dict) -> str:
+    """What a completed response held instead of text: types and counts only, never content."""
+    items = [i for i in response.get("output") or [] if isinstance(i, dict)]
+    kinds = []
+    for item in items:
+        parts = item.get("content") if isinstance(item.get("content"), list) else []
+        refused = any(isinstance(p, dict) and p.get("type") == "refusal" for p in parts)
+        kinds.append("refusal" if refused else str(item.get("type") or "unknown"))
+    details = response.get("incomplete_details")
+    reason = details.get("reason") if isinstance(details, dict) else None
+    usage = response.get("usage") or {}
+    out = usage.get("output_tokens")
+    reasoning = (usage.get("output_tokens_details") or {}).get("reasoning_tokens")
+    parts = [f"status {response.get('status') or 'unknown'}"]
+    if reason:
+        parts.append(f"incomplete: {reason}")
+    parts.append("output: " + (", ".join(kinds) or "empty"))
+    hint = ""
+    if isinstance(out, int) and out:
+        tokens = f"{out} output tokens"
+        if isinstance(reasoning, int):
+            tokens += f", {reasoning} of them reasoning"
+            if reasoning >= 0.9 * out:
+                hint = ": raise max_tokens or pick another model"
+        parts.append(tokens)
+    return _safe_error_text(f"OpenAI returned no text ({'; '.join(parts)}{hint})".encode(), limit=300)
 
 
 def _event_reason(event: dict) -> str:

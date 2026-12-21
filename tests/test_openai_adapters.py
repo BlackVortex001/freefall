@@ -227,6 +227,35 @@ class AdapterTests(IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 await anext(stream)
 
+    async def test_responses_completed_without_text_says_what_came_back(self):
+        def run(response):
+            event = json.dumps({"type": "response.completed", "response": response})
+            handle = lambda _: httpx.Response(200, content=f"data: {event}\n\n".encode())  # noqa: E731
+            return mock_http(handle)
+
+        usage = {"output_tokens": 600, "output_tokens_details": {"reasoning_tokens": 600}}
+        reasoning = {"status": "completed", "output": [{"type": "reasoning"}], "usage": usage}
+        with run(reasoning):
+            with self.assertRaisesRegex(
+                ProviderError,
+                r"no text \(status completed; output: reasoning; .*600 of them reasoning: raise max_tokens",
+            ):
+                await anext(OpenAIResponses(api_key="test").stream([Message("user", "Hi")]))
+        refusal = {
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "refusal", "refusal": "secret"}]}],
+        }
+        with run(refusal):
+            with self.assertRaisesRegex(ProviderError, "output: refusal"):
+                await anext(OpenAIResponses(api_key="test").stream([Message("user", "Hi")]))
+
+    async def test_responses_completed_with_text_is_unchanged(self):
+        done = {"type": "response.completed", "response": {"status": "completed", "output": [{"type": "message"}]}}
+        body = 'data: {"type":"response.output_text.delta","delta":"ok"}\n\ndata: ' + json.dumps(done) + "\n\n"
+        with mock_http(lambda _: httpx.Response(200, content=body.encode())):
+            stream = OpenAIResponses(api_key="test").stream([Message("user", "Hi")])
+            self.assertEqual([x async for x in stream], ["ok"])
+
     async def test_realtime(self):
         async def audio():
             yield b"abcd"
