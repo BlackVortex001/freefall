@@ -85,6 +85,16 @@ jobs:
           python -I scripts/ci/check_msi.py tables $msi[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
           clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+      - name: The app starts and stays open
+        shell: pwsh
+        run: |
+          $p = Start-Process clients/target/release/freefall-app.exe -PassThru
+          $null = $p.Handle
+          if ($p.WaitForExit(10000)) { throw ("freefall-app ended with 0x{0:X8}" -f $p.ExitCode) }
+          $p.Refresh()
+          "open: $($p.MainWindowTitle)"
+          if (-not $p.MainWindowTitle.StartsWith("Freefall 0.3.")) { throw "no Freefall window" }
+          $p.Kill()
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: Freefall-windows-app
