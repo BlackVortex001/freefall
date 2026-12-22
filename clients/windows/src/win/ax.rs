@@ -30,6 +30,7 @@ use windows::Win32::UI::Accessibility::{
 use windows::core::BSTR;
 
 use super::probe;
+use crate::background;
 use crate::uia::{self, Patterns, UiaAct, UiaElement, property};
 use crate::winlist;
 
@@ -282,6 +283,24 @@ impl Accessibility for WinAx {
             }
         }
         .map_err(err("act"))?;
+        // A provider may answer SetValue with success and keep the old text.
+        if let (UiaAct::SetValue(v), Some(before)) = (&act, &current)
+            && v != before
+        {
+            let read = || {
+                // SAFETY: as the read above: a live, non-password element.
+                unsafe {
+                    live.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .and_then(|p| p.CurrentValue())
+                }
+                .ok()
+                .map(|v| v.to_string())
+            };
+            let pause = || std::thread::sleep(std::time::Duration::from_millis(50));
+            if !background::changed(before, read, pause) {
+                return Err(background::TYPE_NOT_LANDED.into());
+            }
+        }
         Ok(act.via())
     }
 }

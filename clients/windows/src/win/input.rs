@@ -20,7 +20,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint,
+    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW, WM_GETTEXTLENGTH, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -83,9 +84,50 @@ fn post(h: HWND, msg: u32, wparam: usize, lparam: isize) -> Result<(), String> {
     unsafe { PostMessageW(Some(h), msg, WPARAM(wparam), LPARAM(lparam)) }.map_err(err("post"))
 }
 
+fn text_length(h: HWND) -> Option<usize> {
+    let mut length = 0usize;
+    // SAFETY: WM_GETTEXTLENGTH takes no pointers; the out value outlives the call.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            h,
+            WM_GETTEXTLENGTH,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG,
+            500,
+            Some(&mut length),
+        )
+    };
+    (sent.0 != 0).then_some(length)
+}
+
+fn pause() {
+    std::thread::sleep(Duration::from_millis(50));
+}
+
 fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
+    let typing = events.iter().any(|e| matches!(e, PlannedEvent::Unicode { .. }));
     let mut focus: Option<HWND> = None;
+    // The edit control typed into, and its text length before.
+    let mut typed: Option<(HWND, usize)> = None;
+    // The window keys go to, refused before the first post if it is deaf.
+    let mut key_window = || -> Result<HWND, String> {
+        if let Some(h) = focus {
+            return Ok(h);
+        }
+        let h = focus_window(target)?;
+        let class = probe::class_name(h);
+        if typing {
+            if !background::reads_text(&class) {
+                return Err(background::TYPE_UNVERIFIABLE.into());
+            }
+            typed = Some((h, text_length(h).ok_or(background::TYPE_UNVERIFIABLE)?));
+        } else if background::ignores_posted_input(&class) {
+            return Err(background::INPUT_IGNORED.into());
+        }
+        Ok(*focus.insert(h))
+    };
     for m in msgs {
         match m {
             Msg::Mouse { msg, x, y, wparam } => {
@@ -97,6 +139,9 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 let h = unsafe { WindowFromPoint(screen) };
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
+                }
+                if background::ignores_posted_input(&probe::class_name(h)) {
+                    return Err(background::INPUT_IGNORED.into());
                 }
                 let mut client = screen;
                 // SAFETY: valid window and out pointer.
@@ -115,6 +160,9 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 if !owned_by(h, target) {
                     return Err("off_target_window".into());
                 }
+                if background::ignores_posted_input(&probe::class_name(h)) {
+                    return Err(background::INPUT_IGNORED.into());
+                }
                 post(
                     h,
                     msg,
@@ -123,24 +171,26 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
                 )?;
             }
             Msg::Key { msg, vk } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
+                let h = key_window()?;
                 // SAFETY: a pure mapping call.
                 let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) };
                 let extended = keys::EXTENDED_VKS.contains(&vk);
                 post(h, msg, vk as usize, background::key_lparam(msg, scan, extended))?;
             }
             Msg::Char { unit } => {
-                let h = match focus {
-                    Some(h) => h,
-                    None => *focus.insert(focus_window(target)?),
-                };
+                let h = key_window()?;
                 post(h, background::WM_CHAR, unit as usize, 1)?;
             }
             Msg::Sleep { ms } => std::thread::sleep(Duration::from_millis(ms)),
         }
+    }
+    // shortcut: compares lengths, so text never leaves the field (password
+    // boxes included); typing over an equally long selection reads as a
+    // failure. Compare contents if that shows up.
+    if let Some((h, before)) = typed
+        && !background::changed(&before, || text_length(h), pause)
+    {
+        return Err(background::TYPE_NOT_LANDED.into());
     }
     Ok("pid-events")
 }

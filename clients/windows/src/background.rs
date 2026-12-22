@@ -166,6 +166,49 @@ pub fn point_lparam(x: i32, y: i32) -> isize {
     (((y as u16 as u32) << 16) | (x as u16 as u32)) as i32 as isize
 }
 
+// A posted message "succeeds" as soon as it is queued, whether or not the app
+// does anything with it. So Background says so when it cannot tell.
+
+/// Typed text is refused before posting: no way to see it arrive.
+pub const TYPE_UNVERIFIABLE: &str = "bad_command: Background mode cannot type into this window (modern and browser apps ignore it). Nothing was typed. Switch to Drive mode.";
+/// Posted to an edit control whose text never changed.
+pub const TYPE_NOT_LANDED: &str =
+    "bad_command: the typed text could not be confirmed in the field. Check it, then use Drive mode.";
+/// A click, scroll or key for a window class that ignores posted input.
+pub const INPUT_IGNORED: &str =
+    "bad_command: this app ignores Background clicks and keys. Nothing was done. Switch to Drive mode.";
+
+/// Window classes whose text length can be read back: Win32 edit and rich
+/// edit controls (Windows Forms included) and Scintilla.
+pub fn reads_text(class: &str) -> bool {
+    let c = class.to_ascii_lowercase();
+    c.contains("edit") || c == "scintilla"
+}
+
+/// Window classes that drop posted mouse and key messages: WinUI, UWP,
+/// Chromium and Electron, and Notepad's frame (its edit child takes keys).
+pub fn ignores_posted_input(class: &str) -> bool {
+    ["Windows.UI.", "Microsoft.UI.", "Chrome_"]
+        .iter()
+        .any(|p| class.starts_with(p))
+        || matches!(
+            class,
+            "ApplicationFrameWindow" | "WinUIDesktopWin32WindowClass" | "Notepad"
+        )
+}
+
+/// Whether `read` answers something other than `before` within about a
+/// second (the app handles the change on its own thread). No answer is no.
+pub fn changed<T: PartialEq>(before: &T, mut read: impl FnMut() -> Option<T>, mut sleep: impl FnMut()) -> bool {
+    for _ in 0..20 {
+        if read().is_some_and(|now| now != *before) {
+            return true;
+        }
+        sleep();
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +317,26 @@ mod tests {
                 flags: keys::MOUSEEVENTF_HWHEEL
             }
         );
+    }
+
+    #[test]
+    fn only_edit_controls_can_confirm_typed_text() {
+        for class in ["Edit", "RichEditD2DPT", "WindowsForms10.EDIT.app.0", "Scintilla"] {
+            assert!(reads_text(class), "{class}");
+        }
+        // Where Win11 Notepad's text ends up with no focus window, and friends.
+        for class in ["Notepad", "Chrome_WidgetWin_1", "Windows.UI.Core.CoreWindow"] {
+            assert!(!reads_text(class) && ignores_posted_input(class), "{class}");
+        }
+        assert!(!ignores_posted_input("FreefallFixture"));
+    }
+
+    #[test]
+    fn an_unchanged_or_unreadable_field_is_not_a_success() {
+        assert!(!changed(&3, || Some(3), || {}));
+        assert!(!changed(&3, || None, || {}));
+        let mut reads = [3, 3, 8].into_iter();
+        assert!(changed(&3, || reads.next(), || {}), "a late update counts");
     }
 
     #[test]
