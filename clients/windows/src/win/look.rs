@@ -114,6 +114,9 @@ pub fn card(dc: HDC, r: &RECT, inside: COLORREF, edge: COLORREF, round: i32) {
 
 /// Text in `r`; with DT_CALCRECT, `r` becomes the size it needs.
 pub fn text(dc: HDC, s: &str, f: HGDIOBJ, color: COLORREF, r: &mut RECT, format: DRAW_TEXT_FORMAT) {
+    if s.is_empty() {
+        return; // DrawTextW reads the first character even when told there is none
+    }
     let mut s: Vec<u16> = s.encode_utf16().collect();
     // SAFETY: drawing in the caller's device context; the font is never deleted.
     unsafe {
