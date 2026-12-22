@@ -9,6 +9,7 @@ use std::sync::mpsc::Sender;
 use freefall_client_core::lines::{self, Line};
 use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::{BrainEvent, Mode};
+use freefall_client_core::safety::UserEventKind;
 
 pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
 /// The model when none is saved: the scripted demo, no key and no network.
@@ -302,6 +303,17 @@ pub fn describe(event: &BrainEvent) -> Option<ToUi> {
         },
         _ => None,
     }
+}
+
+/// Why a task the user interrupted stopped; the brain's event has only its title.
+pub fn takeover_line(kind: UserEventKind) -> String {
+    let what = match kind {
+        UserEventKind::MouseMove => "the mouse moved",
+        UserEventKind::MouseDown | UserEventKind::MouseUp => "a mouse button was pressed",
+        UserEventKind::Scroll => "the mouse wheel turned",
+        UserEventKind::KeyDown { .. } | UserEventKind::KeyUp => "a key was pressed",
+    };
+    format!("Stopped: {what} while Freefall was working, so it gave you back control")
 }
 
 /// The task is over: done or stopped, or the brain went back to listening
@@ -621,6 +633,9 @@ mod tests {
         assert_eq!(tone("> open notepad"), Tone::Ask);
         assert_eq!(tone("Done: x"), Tone::Good);
         assert_eq!(tone("Stopped: Esc pressed twice"), Tone::Bad);
+        let line = takeover_line(UserEventKind::MouseMove);
+        assert!(line.contains("the mouse moved"));
+        assert_eq!(tone(&line), Tone::Bad);
         assert_eq!(tone("Error: x"), Tone::Bad);
         assert_eq!(tone("Saved."), Tone::Plain);
     }

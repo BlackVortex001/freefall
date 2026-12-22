@@ -152,6 +152,8 @@ pub struct Client<T: Transport> {
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
+    /// What the user did to take over, until `take_takeover` reads it.
+    takeover: Option<UserEventKind>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -191,6 +193,7 @@ impl<T: Transport> Client<T> {
             wake: None,
             finished: Vec::new(),
             stopped: false,
+            takeover: None,
             monitor: None,
             asker: None,
             observer: None,
@@ -210,6 +213,11 @@ impl<T: Transport> Client<T> {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    /// The user input that interrupted the task, once: the brain only says "stopped".
+    pub fn take_takeover(&mut self) -> Option<UserEventKind> {
+        self.takeover.take()
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -866,7 +874,10 @@ impl<T: Transport> Client<T> {
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
             Decision::Ignore => return Ok(d),
-            Decision::Interrupt => NackScope::UserInput,
+            Decision::Interrupt => {
+                self.takeover = Some(e.kind);
+                NackScope::UserInput
+            }
             Decision::KillAll => {
                 self.stopped = true;
                 NackScope::Escape

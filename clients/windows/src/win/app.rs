@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::protocol::Mode;
+use freefall_client_core::protocol::{BrainEvent, Mode};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
@@ -469,7 +469,15 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         }
         match step {
             Ok(Some(event)) => {
-                if let Some(u) = app::describe(&event) {
+                let why = match &event {
+                    BrainEvent::TaskUpdated(t) if t.state == "stopped" => c.take_takeover(),
+                    BrainEvent::TaskUpdated(t) if t.state == "done" => c.take_takeover().and(None),
+                    _ => None,
+                };
+                if let Some(u) = why
+                    .map(|k| ToUi::Line(app::takeover_line(k)))
+                    .or_else(|| app::describe(&event))
+                {
                     ui(u);
                 }
                 if app::task_ended(&event) {

@@ -737,6 +737,12 @@ fn takeover_fires_while_a_batch_runs_and_the_rest_never_runs() {
         ["key_down shift", "key_up shift"],
         "c2 and c3 never posted, shift let go"
     );
+    assert_eq!(
+        c.take_takeover(),
+        Some(UserEventKind::MouseDown),
+        "the client can say why"
+    );
+    assert_eq!(c.take_takeover(), None);
 }
 
 #[test]
