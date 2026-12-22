@@ -58,8 +58,11 @@ menu-bar popover:
 - **Open.** In Drive only, the model can write `open "Microsoft Edge"` or
   `open "https://..."` (session.create capability `open`). An app opens
   from the Start menu: a Store app by its id, or a shortcut only when it
-  points at an `.exe` on a local fixed disk with no arguments (that `.exe`
-  starts alone; shells, script hosts and installers never open this way).
+  points at an `.exe` on a local fixed disk (that `.exe` starts alone, or,
+  when the shortcut adds options, the shortcut opens as a Start menu click
+  would; shells, script hosts and installers never open this way). Store
+  apps also match by package name, which is not translated; one name listed
+  twice opens the first.
   An exact name wins, else the one name that contains it; several match:
   refused with the names. A link must be http(s) to a named host (no IP,
   no localhost, no user info) and opens in the default browser only after
@@ -99,8 +102,8 @@ menu-bar popover:
   windows are captured and read. Without one, Background works in the app
   that was in front when you asked (clicked the icon or held the talk keys),
   sharing and reading only that app; Dry-run and Guide share the full screen.
-  The Windows client cannot open apps by name yet, so open the app first
-  ("open Chrome" is refused, and the model may keep asking for it).
+  Only Drive opens apps by name (see Open); in the other modes open the
+  app first.
 - **Spoken replies.** Off by default; when on, replies are spoken with the
   Windows voice on this computer (no network). The talk keys or Stop
   silence it.

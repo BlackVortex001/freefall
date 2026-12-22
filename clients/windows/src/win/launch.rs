@@ -1,7 +1,8 @@
 //! `open` on Windows (Drive only, checked by the core first): a Start menu
 //! app or a link. Apps come from the Start menu: a shortcut (.lnk) counts
-//! only when it points at an existing local .exe with no arguments, and the
-//! .exe is started on its own; a Store app (Notepad and Calculator on
+//! only when it points at an existing local .exe that does not run scripts;
+//! the .exe starts on its own, or, when the shortcut adds options, the
+//! shortcut opens as a Start menu click would; a Store app (Notepad and Calculator on
 //! Windows 11) is started by its app id. Links go to the default browser.
 //! Nothing the model wrote ever becomes a path, a program or an argument.
 
@@ -60,8 +61,14 @@ fn run(target: &OpenTarget) -> Result<String, String> {
             match entry {
                 Entry::Packaged(id) => shell_open(&format!("shell:AppsFolder\\{id}"), None)?,
                 Entry::Shortcut(lnk) => {
-                    let exe = plain_program(lnk).map_err(|why| format!("bad_command: \"{name}\" {why}"))?;
-                    shell_open(&exe.to_string_lossy(), exe.parent())?;
+                    let (exe, options) = plain_program(lnk).map_err(|why| format!("bad_command: \"{name}\" {why}"))?;
+                    if options {
+                        // The shortcut itself, as a click in the Start menu: its
+                        // own options and folder, which Freefall does not judge.
+                        shell_open(&lnk.to_string_lossy(), None)?;
+                    } else {
+                        shell_open(&exe.to_string_lossy(), exe.parent())?;
+                    }
                 }
             }
             Ok(name.clone())
@@ -174,9 +181,9 @@ fn app_id(id: &str) -> bool {
     matches!(id.split_once('!'), Some((family, app)) if ok(family) && ok(app))
 }
 
-/// The .exe a shortcut starts, only when that is all it does: an existing
-/// local .exe and no arguments. Why not, otherwise.
-fn plain_program(lnk: &Path) -> Result<PathBuf, String> {
+/// The .exe a shortcut starts, when it is an existing local plain program,
+/// and whether the shortcut adds options. Why not, otherwise.
+fn plain_program(lnk: &Path) -> Result<(PathBuf, bool), String> {
     // SAFETY: a ShellLink object of our own, loaded read-only.
     let (target, args) = unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
@@ -194,7 +201,7 @@ fn plain_program(lnk: &Path) -> Result<PathBuf, String> {
         }
         (wide_str(&path), wide_str(&args))
     };
-    shortcut_ok(&target, &args)?;
+    shortcut_ok(&target)?;
     let root = HSTRING::from(&target[..3]);
     // SAFETY: a plain string; asks only what kind of drive it is.
     if unsafe { GetDriveTypeW(&root) } != DRIVE_FIXED {
@@ -206,7 +213,7 @@ fn plain_program(lnk: &Path) -> Result<PathBuf, String> {
     }
     // shortcut: the file is checked, then started by path; a swap in between
     // needs write access to a program folder, which already beats Drive.
-    Ok(exe)
+    Ok((exe, !args.is_empty()))
 }
 
 fn wide_str(buf: &[u16]) -> String {
@@ -241,11 +248,8 @@ const RUNNERS: &[&str] = &[
     "installutil.exe",
 ];
 
-/// A plain program: a local `X:\...\name.exe`, no arguments, not a runner.
-fn shortcut_ok(target: &str, args: &str) -> Result<(), String> {
-    if !args.is_empty() {
-        return Err("starts a program with options; open it from the Start menu yourself".into());
-    }
+/// A plain program: a local `X:\...\name.exe`, not a runner.
+fn shortcut_ok(target: &str) -> Result<(), String> {
     let local = target.as_bytes().get(1..3) == Some(b":\\") && target.as_bytes()[0].is_ascii_alphabetic();
     let lower = target.to_ascii_lowercase();
     if !local || !lower.ends_with(".exe") || lower.contains("\\..") || lower.contains('~') {
@@ -264,14 +268,11 @@ mod tests {
 
     #[test]
     fn only_plain_local_programs_and_store_ids() {
-        assert!(shortcut_ok(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe", "").is_ok());
-        assert!(
-            shortcut_ok(r"C:\Windows\System32\cmd.exe", "/c calc").is_err(),
-            "arguments"
-        );
-        assert!(shortcut_ok(r"C:\Tools\run.bat", "").is_err(), "a script");
-        assert!(shortcut_ok(r"\\server\share\app.exe", "").is_err(), "a network path");
-        assert!(shortcut_ok("", "").is_err());
+        assert!(shortcut_ok(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe").is_ok());
+        assert!(shortcut_ok(r"C:\Windows\System32\cmd.exe").is_err(), "a runner");
+        assert!(shortcut_ok(r"C:\Tools\run.bat").is_err(), "a script");
+        assert!(shortcut_ok(r"\\server\share\app.exe").is_err(), "a network path");
+        assert!(shortcut_ok("").is_err());
         assert!(app_id("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"));
         assert_eq!(
             package_name("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
