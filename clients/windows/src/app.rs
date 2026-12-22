@@ -119,9 +119,10 @@ pub enum ToWorker {
     /// PCM16, 24 kHz, mono, while the talk keys are held.
     Audio(Vec<u8>),
     /// Start or end Live voice, and its microphone, which never becomes a
-    /// push to talk when Live ended meanwhile.
+    /// push to talk when Live ended meanwhile. Once the flag is set, what it
+    /// recorded before is dropped, not sent.
     Live(bool),
-    LiveAudio(Vec<u8>),
+    LiveAudio(Vec<u8>, std::sync::Arc<std::sync::atomic::AtomicBool>),
     /// The talk keys were let go, with the pointer then.
     AudioEnd(Option<[f64; 2]>),
     /// Saved settings changed: a new session (and brain) on the next ask.

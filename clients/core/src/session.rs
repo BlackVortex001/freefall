@@ -295,6 +295,7 @@ impl<T: Transport> Client<T> {
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            confirmations: (self.cfg.confirm == ConfirmPolicy::Ask).then_some(true),
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
             owner_proof: None,

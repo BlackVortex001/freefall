@@ -540,7 +540,8 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 live = None;
                 live_off(client.as_mut().and_then(|c| c.live_stop().err()));
             }
-            Some(ToWorker::LiveAudio(pcm)) => {
+            Some(ToWorker::LiveAudio(_, ended)) if ended.load(Ordering::Relaxed) => continue,
+            Some(ToWorker::LiveAudio(pcm, _)) => {
                 if live.is_some()
                     && let Some(c) = client.as_mut()
                     && let Err(e) = c.send_audio(&pcm)
@@ -709,7 +710,7 @@ fn speaker(rx: Receiver<Option<String>>) {
 
 /// Record the default microphone as PCM16 24 kHz mono (Windows converts)
 /// until `stop`, handing each chunk to `sink` as `kind`.
-fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>, kind: fn(Vec<u8>) -> ToWorker) -> Result<(), String> {
+fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>, kind: impl Fn(Vec<u8>) -> ToWorker) -> Result<(), String> {
     let e = |what: &'static str| move |err: windows::core::Error| format!("microphone: {what}: {err}");
     // SAFETY: COM calls on this thread's apartment; buffers are read only
     // between GetBuffer and ReleaseBuffer.
@@ -880,13 +881,19 @@ fn live_clicked(ui: &mut Ui) {
 
 /// Live listens now: only from here on does the microphone record.
 fn live_began(ui: &mut Ui) {
-    if ui.pill.live().is_none() || ui.live_mic.is_some() {
-        return; // ended before it was ready
+    if ui.pill.live().is_none() {
+        // Ended before it was ready: it must not run unseen.
+        let _ = ui.worker.send(ToWorker::Live(false));
+        return;
+    }
+    if ui.live_mic.is_some() {
+        return;
     }
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, sink, report) = (stop.clone(), ui.worker.clone(), ui.post.clone());
     std::thread::spawn(move || {
-        if let Err(e) = record(flag, sink.clone(), ToWorker::LiveAudio) {
+        let kind = |pcm| ToWorker::LiveAudio(pcm, flag.clone());
+        if let Err(e) = record(flag.clone(), sink.clone(), kind) {
             let why = format!("{e}. Check Settings > Privacy > Microphone.");
             report(ToUi::Live(app::Live::Off(Some(why))));
             let _ = sink.send(ToWorker::Live(false));
@@ -1482,6 +1489,7 @@ fn on_plan(ui: &mut Ui, action: &str, result: Result<app::Plan, String>) {
         } else {
             ui.settings.model = model.clone();
             save_settings(&ui.settings);
+            live_ended(ui, None);
             let _ = ui.worker.send(ToWorker::Reconfigure(ui.settings.clone()));
             append_history(ui.main, &format!("Signed in with ChatGPT. Tasks use {model}."));
             refresh_home(ui);
@@ -1625,6 +1633,7 @@ fn save_from_window(ui: &mut Ui) {
     }
     save_settings(&s);
     ui.settings = s.clone();
+    live_ended(ui, None);
     let _ = ui.worker.send(ToWorker::Reconfigure(s));
     append_history(ui.main, "Saved. The next ask uses these settings.");
     show_page(ui, false);
@@ -1682,6 +1691,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             answer_confirm(ui, false); // the worker waits for it before it can stop
             ui.allowed.clear(); // not for a question already on its way
             let _ = ui.voice.send(None);
+            live_ended(ui, None); // the microphone does not wait for the worker
             let _ = ui.worker.send(ToWorker::Stop);
         }
         ID_SETTINGS => {
@@ -1708,7 +1718,9 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             if m != ui.settings.mode {
                 ui.settings.mode = m;
                 save_settings(&ui.settings);
+                live_ended(ui, None);
                 let _ = ui.worker.send(ToWorker::Mode(m));
+                show_pill(ui);
                 refresh_home(ui);
             }
         }
@@ -1756,9 +1768,10 @@ fn place() -> (isize, String) {
     }
 }
 
-/// Drive only: elsewhere the keys do not go to the window in front.
+/// Drive only: elsewhere the keys do not go to the window in front. Never in
+/// Live, where one task has no clear end.
 fn may_allow(ui: &Ui, summary: &str) -> bool {
-    ui.settings.mode == Mode::Drive && app::may_allow_for_task(summary)
+    ui.settings.mode == Mode::Drive && ui.pill.live().is_none() && app::may_allow_for_task(summary)
 }
 
 fn show_confirm(ui: &mut Ui, summary: String, seconds: f64, reply: Sender<Option<bool>>) {
@@ -1835,7 +1848,7 @@ fn show_pill(ui: &mut Ui) -> bool {
         let (main, hint) = match &ui.pending {
             Some((_, until, summary)) => {
                 let left = until.saturating_duration_since(Instant::now()).as_secs_f64();
-                (app::countdown_text(summary, left), String::new())
+                (app::countdown_text(summary, left), ui.pill.text().1)
             }
             None => ui.pill.text(),
         };

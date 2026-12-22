@@ -241,6 +241,18 @@ def test_openai_reports_a_failed_reply_and_asks_again_for_a_refused_one():
     asyncio.run(run())
 
 
+def test_live_ends_when_the_model_can_no_longer_be_heard():
+    async def run():
+        session = Mock(live_stop=AsyncMock())
+        backend = OpenAIRealtimeBackend(api_key="k")
+        backend._ws = Mock(recv=AsyncMock(return_value="[]"))  # not an event: reading it raises
+        agent = session.live = LiveAgent(session, backend, None, None)
+        await agent._events()
+        session.live_stop.assert_awaited_once_with(disconnected=True)
+
+    asyncio.run(run())
+
+
 def test_live_tells_its_cost_and_what_was_refused():
     async def run():
         session = Mock(emit=AsyncMock(), clock=Mock(now=Mock(return_value=60.0)))

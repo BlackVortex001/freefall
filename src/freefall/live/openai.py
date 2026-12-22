@@ -233,13 +233,13 @@ class OpenAIRealtimeBackend:
                 owed, self._reply_owed = self._reply_owed, False
                 if resp.get("status") == "cancelled":
                     yield LiveEvent("interrupted")  # the user talks: their turn gets the reply
-                elif owed:
-                    await self._send({"type": "response.create"})
-                if resp.get("status") == "failed":  # out of credit, over a rate limit
+                elif resp.get("status") == "failed":  # out of credit, over a rate limit
                     err = (resp.get("status_details") or {}).get("error") or {}
                     yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "the reply failed"))
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
+                if owed and resp.get("status") not in ("cancelled", "failed"):
+                    await self._send({"type": "response.create"})
                 yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}

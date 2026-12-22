@@ -201,8 +201,10 @@ impl Pill {
 
     /// The main text, and the quieter one after it.
     pub fn text(&self) -> (String, String) {
+        let mic = if self.live.is_some() { "mic on" } else { "" };
         let (main, hint) = match self.phase {
-            Phase::Hidden | Phase::Confirm => ("", ""),
+            Phase::Hidden => ("", ""),
+            Phase::Confirm => ("", mic),
             Phase::Live => {
                 let (words, usd) = self.live.as_ref().map_or(("", 0.0), |(w, u)| (w.as_str(), *u));
                 return (cut(words, MAX_CHARS), format!("mic on · ${usd:.2}"));
@@ -213,11 +215,11 @@ impl Pill {
             Phase::Working if self.task.is_empty() => (self.step.as_str(), "Esc twice stops"),
             Phase::Working => return (cut(&self.task, 60), format!("{} · Esc twice stops", self.step)),
             Phase::Held => match &self.line {
-                Some(l) => (l.as_str(), ""),
-                None if self.held == Some(true) => ("On hold until the mouse rests", ""),
-                None => ("On hold", ""),
+                Some(l) => (l.as_str(), mic),
+                None if self.held == Some(true) => ("On hold until the mouse rests", mic),
+                None => ("On hold", mic),
             },
-            Phase::Done { .. } => (self.reply.as_deref().unwrap_or_default(), ""),
+            Phase::Done { .. } => (self.reply.as_deref().unwrap_or_default(), mic),
         };
         (cut(main, MAX_CHARS), hint.into())
     }
@@ -306,6 +308,9 @@ mod tests {
         p.on(&ToUi::Status("Working".into()));
         assert_eq!(p.phase, Phase::Working);
         assert!(p.text().1.contains("mic on"), "never hidden that it listens");
+        p.ask();
+        assert_eq!(p.text().1, "mic on");
+        p.answered();
         p.on(&ToUi::Idle);
         assert_eq!((p.phase, p.live()), (Phase::Live, Some(0.123)));
         p.work("x", "");

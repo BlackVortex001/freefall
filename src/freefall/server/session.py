@@ -867,9 +867,11 @@ class Session:
                 if d.get("scope") == "user-input" and self.steerable():
                     await self.pause()
                     return
-                await self.stop()
                 if d.get("scope") == "escape":
-                    await self.live_stop()  # Esc twice ends the live session too
+                    # Esc twice ends the live session too, and first: its
+                    # microphone and screen never wait for a task to let go.
+                    await self.live_stop()
+                await self.stop()
             case "routines.set":
                 if "routines" not in self.capabilities:
                     raise ValueError("routines unavailable")
@@ -1816,11 +1818,14 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
-            if self.warming and not self.warming.done():
-                self.warming.cancel()  # a half-started app-server is closed by shared_client
-                with suppress(asyncio.CancelledError):
-                    await self.warming
-            await self.stop(False)
+            try:
+                await self.live_stop(notify=False)  # first: nothing more is streamed
+            finally:
+                if self.warming and not self.warming.done():
+                    self.warming.cancel()  # a half-started app-server is closed by shared_client
+                    with suppress(asyncio.CancelledError):
+                        await self.warming
+                await self.stop(False)
 
     async def call(self, op, **args):
         if self.local and op == "run_task":

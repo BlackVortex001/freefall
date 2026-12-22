@@ -435,6 +435,15 @@ class LiveAgent:
         ), note
 
     async def _events(self) -> None:
+        try:
+            await self._read_events()
+        except Exception as exc:
+            # Nobody listens to the model any more: never keep streaming to it.
+            self.metrics.errors.append(f"{type(exc).__name__}: {exc}"[:200])
+            if self.s.live is self:
+                await self.s.live_stop(disconnected=True)
+
+    async def _read_events(self) -> None:
         async for ev in self.backend.events():
             try:
                 await self._on_event(ev)
