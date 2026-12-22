@@ -1510,7 +1510,7 @@ fn run_inner() -> Result<(), String> {
     let main = window(
         WINDOW_EX_STYLE::default(),
         w!("FreefallMain"),
-        "Freefall",
+        &format!("Freefall {}", crate::BUILD),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
         [CW_USEDEFAULT, 0, 492, 522],
         None,

@@ -43,6 +43,13 @@ pub const CLIENT_NAME: &str = concat!(
     env!("CARGO_PKG_VERSION_MINOR")
 );
 
+/// The build in use, shown in the window title: `0.3.<build> (<commit>)` from
+/// the MSI build, the crate version otherwise.
+pub const BUILD: &str = match option_env!("FREEFALL_BUILD") {
+    Some(b) => b,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 /// Shown before the first frame: what is shared, with whom, and how to stop.
 pub fn disclosure(a: &Args) -> String {
     let what = match &a.private {
