@@ -23,6 +23,7 @@ from pathlib import Path
 from .app_notes import FILE_NAME as NOTES_FILE
 
 TASKS_FILE = "tasks.sqlite"
+PLAN_FILE = "chatgpt-plan.json"
 CATALOG_DIR = "catalog"
 RUNS_DIR = "runs"
 # What telemetry names a session log: YYYYMMDD-HHMMSS-xxxxxx.jsonl.
@@ -150,6 +151,9 @@ def stores(data_dir: str | Path) -> list[Store]:
     notes = folder / NOTES_FILE
     if notes.exists():
         out.append(Store(NOTES_FILE, "per-app notes", _tree_size(notes), _notes_problem(notes)))
+    plan = folder / PLAN_FILE
+    if plan.exists():
+        out.append(Store(PLAN_FILE, "ChatGPT sign-in", _tree_size(plan)))
     tasks = folder / TASKS_FILE
     if tasks.exists():
         out.append(Store(TASKS_FILE, "tasks, notes and history", _tree_size(tasks), _tasks_problem(tasks)))

@@ -32,7 +32,7 @@ fn company(vendor: &str) -> Option<&'static str> {
     Some(match vendor {
         "openrouter" => "OpenRouter",
         "openai" | "openai-responses" | "openai-realtime" | "realtime" | "openai-decisions" | "decisions"
-        | "chatgpt" | "codex" => "OpenAI",
+        | "chatgpt" | "codex" | "chatgpt-plan" => "OpenAI",
         "anthropic" | "claude" => "Anthropic",
         "gemini" | "google" | "gemini-live" | "gemini-computer-use" => "Google",
         "deepseek" => "DeepSeek",

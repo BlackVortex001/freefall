@@ -65,6 +65,11 @@ menu-bar popover:
 - **Settings.** The Settings button opens a second page: model, key (and
   whether one is saved), Private mode, Drive and spoken replies. Nothing
   changes until Save.
+- **ChatGPT plan.** Continue with ChatGPT in Settings signs in through the
+  browser and switches tasks to `chatgpt-plan:<model>`, with no API key; the
+  same button then shows the account, Manage usage and Sign out. The app only
+  runs `freefall chatgpt login|status|logout`: tokens stay with the brain.
+  Push to talk is not part of the plan and still needs an OpenAI key.
 - **Open.** In Drive only, the model can write `open "Microsoft Edge"` or
   `open "https://..."` (session.create capability `open`). An app opens
   from the Start menu: a Store app by its id, or a shortcut only when it

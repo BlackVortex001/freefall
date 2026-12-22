@@ -76,7 +76,7 @@ fn run(target: &OpenTarget) -> Result<String, String> {
     }
 }
 
-fn shell_open(file: &str, dir: Option<&Path>) -> Result<(), String> {
+pub fn shell_open(file: &str, dir: Option<&Path>) -> Result<(), String> {
     let file = HSTRING::from(file);
     let dir = dir.map(|d| HSTRING::from(d.as_os_str()));
     let mut info = SHELLEXECUTEINFOW {

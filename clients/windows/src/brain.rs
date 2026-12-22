@@ -58,6 +58,18 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
     cmd
 }
 
+/// `freefall chatgpt <action>` (login, status, logout) with the bundled
+/// Python. It ends when its stdin closes, which is how a sign-in is cancelled.
+pub fn chatgpt_command(python: &Path, action: &str) -> Command {
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-B", "-m", "freefall.cli", "chatgpt", action])
+        .env("FREEFALL_EXIT_WITH_APP", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
 /// Whether something accepts connections at `addr`.
 pub fn listening(addr: SocketAddr) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()

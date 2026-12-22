@@ -37,8 +37,7 @@ class OpenAIResponses:
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
 
-    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
-        self.timing = StreamTiming()
+    def body(self, messages, images, tools, max_tokens) -> dict:
         body = {
             "model": self.model,
             "input": inputs(messages, images),
@@ -48,6 +47,11 @@ class OpenAIResponses:
         }
         if tools:
             body["tools"] = [{"type": "function", **asdict(t)} for t in tools]
+        return body
+
+    async def stream(self, messages: list[Message], *, images=(), tools=(), max_tokens=800):
+        self.timing = StreamTiming()
+        body = self.body(messages, images, tools, max_tokens)
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
@@ -63,7 +67,7 @@ class OpenAIResponses:
                 if not response.is_success:
                     # The body says why (invalid_api_key, model_not_found,
                     # rate_limit_exceeded); keys are scrubbed from it.
-                    reason = _safe_error_text(await response.aread(), limit=200)
+                    reason = _safe_error_text(await response.aread())
                     raise ProviderError(
                         f"HTTP {response.status_code} from {host}" + (f": {reason}" if reason else ""),
                         status=response.status_code,
@@ -139,13 +143,14 @@ def _no_text_reason(response: dict) -> str:
 
 def _event_reason(event: dict) -> str:
     """ ": <code>: <message>" of an error event, scrubbed, or ""."""
-    err = event.get("error")
+    # A stream's "error" event has its code and message at the top.
+    err = event if event.get("type") == "error" and "code" in event else event.get("error")
     if not isinstance(err, dict):
         response = event.get("response")
         err = response.get("error") or response.get("incomplete_details") if isinstance(response, dict) else None
     if not isinstance(err, dict):
         return ""
-    text = _safe_error_text(json.dumps({"error": err}).encode(), limit=200)
+    text = _safe_error_text(json.dumps({"error": err}).encode())
     return f": {text}" if text else ""
 
 

@@ -129,6 +129,7 @@ def _key_vendor(spec: str) -> str | None:
         "whisper-local",
         "chatgpt",
         "codex",
+        "chatgpt-plan",  # signed in, not a key (providers/chatgpt_plan.py)
         "parakeet",
         "canary",
         "whisper",
@@ -1574,6 +1575,10 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
+    plan = sub.add_parser("chatgpt", help="sign in with ChatGPT, so chatgpt-plan:<model> uses your ChatGPT plan")
+    plan.add_argument("action", choices=["login", "status", "logout"])
+    plan.add_argument("--config", help="TOML config path")
+    plan.set_defaults(func=cmd_chatgpt)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
@@ -1920,6 +1925,32 @@ def cmd_speech_model(args):
         print(f"error {exc}", flush=True)
         return 1
     print("ready", flush=True)
+    return 0
+
+
+def cmd_chatgpt(args) -> int:
+    """name=value lines, which the Windows app reads too."""
+    import httpx
+
+    from .providers import chatgpt_plan
+    from .providers.base import ProviderError
+
+    if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
+        exit_with_app()  # the app cancels a sign-in by closing stdin
+    plan = chatgpt_plan.Plan.of(_config_from_args(args))
+    try:
+        note = {"login": plan.sign_in, "logout": plan.sign_out, "status": plan.refresh_models}[args.action]()
+        lines = [("signed_in", str(plan.signed_in()).lower()), *plan.about(), ("note", note)]
+    except httpx.HTTPError as exc:
+        print(f"error: cannot reach OpenAI ({type(exc).__name__}). Check your connection.", file=sys.stderr)
+        return 1
+    except (ProviderError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    # UTF-8 whatever the console: an account name can hold any letter.
+    for name, value in lines:
+        if value:
+            sys.stdout.buffer.write(f"{name}={' '.join(value.split())}\n".encode())
     return 0
 
 

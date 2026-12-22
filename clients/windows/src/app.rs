@@ -64,6 +64,8 @@ pub enum ToUi {
     Idle,
     /// Guide mode ink to draw (global physical pixels), or `Ink::Clear`.
     Ink(Ink),
+    /// `freefall chatgpt <action>` ended: the sign-in now, or why it failed.
+    Plan(&'static str, Result<Plan, String>),
 }
 
 /// Window -> worker thread.
@@ -88,6 +90,63 @@ pub enum ToWorker {
     Quit,
 }
 
+/// The brain vendor that uses the person's ChatGPT plan.
+pub const PLAN_VENDOR: &str = "chatgpt-plan:";
+/// Where ChatGPT shows and limits what apps use.
+pub const USAGE_URL: &str = "https://chatgpt.com/settings/usage";
+
+/// The Sign in with ChatGPT state, as `freefall chatgpt` prints it. The
+/// tokens stay with the brain: the app never sees them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Plan {
+    pub signed_in: bool,
+    pub account: String,
+    pub models: Vec<String>,
+    pub note: String,
+}
+
+impl Plan {
+    pub fn parse(text: &str) -> Plan {
+        let mut p = Plan::default();
+        for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+            match k {
+                "signed_in" => p.signed_in = v == "true",
+                "account" => p.account = v.into(),
+                "model" => p.models.push(format!("{PLAN_VENDOR}{v}")),
+                "note" => p.note = v.into(),
+                _ => {}
+            }
+        }
+        p
+    }
+
+    /// What the command's end means: its lines, or its `error:` line.
+    pub fn outcome(ok: bool, stdout: &str, stderr: &str) -> Result<Plan, String> {
+        if ok {
+            return Ok(Plan::parse(stdout));
+        }
+        let error = stderr.lines().rev().find_map(|l| l.strip_prefix("error: "));
+        Err(error.unwrap_or("ChatGPT sign-in was cancelled.").into())
+    }
+
+    /// The Model list: the plan's models first, then MODELS.
+    pub fn list(&self) -> Vec<String> {
+        let known = MODELS.iter().map(|m| m.to_string());
+        self.models.iter().cloned().chain(known).collect()
+    }
+
+    /// The model to use after a sign-in: the same one as now if the plan has
+    /// it, else the first of MODELS it has, else its first.
+    pub fn pick(&self, current: &str) -> Option<String> {
+        std::iter::once(current)
+            .chain(MODELS.iter().copied())
+            .filter_map(|m| m.strip_prefix("openai:").or_else(|| m.strip_prefix(PLAN_VENDOR)))
+            .map(|m| format!("{PLAN_VENDOR}{m}"))
+            .find(|m| self.models.contains(m))
+            .or_else(|| self.models.first().cloned())
+    }
+}
+
 /// What the app remembers between runs (never a key: keys are in Credential
 /// Manager). One `name=value` per line in `%APPDATA%\Freefall\app.txt`.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +166,8 @@ pub struct Settings {
     pub pointer: PointerSpeed,
     /// The language spoken (LANGUAGES); empty until it is taken from Windows.
     pub language: String,
+    /// The person was told once that tasks now use their ChatGPT plan.
+    pub plan_told: bool,
 }
 
 /// How fast the pointer crosses the screen in Drive.
@@ -184,6 +245,7 @@ impl Default for Settings {
             instructions: String::new(),
             pointer: PointerSpeed::default(),
             language: String::new(),
+            plan_told: false,
         }
     }
 }
@@ -198,6 +260,7 @@ impl Settings {
                 "mode" => s.mode = Mode::parse(v).unwrap_or(s.mode),
                 "drive_allowed" => s.drive_allowed = v == "true",
                 "private" => s.private = v.into(),
+                "plan_told" => s.plan_told = v == "true",
                 "speak" => s.speak = v == "true",
                 "instructions" => s.instructions = unescaped(v),
                 "pointer" => {
@@ -217,7 +280,7 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\n",
+            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\nplan_told={}\n",
             self.model,
             self.mode.as_str(),
             self.drive_allowed,
@@ -226,7 +289,8 @@ impl Settings {
             self.disclosed_to.as_deref().unwrap_or_default(),
             escaped(&self.instructions),
             self.pointer,
-            self.language
+            self.language,
+            self.plan_told
         )
     }
 
@@ -358,7 +422,7 @@ pub fn ink(line: &str, m: &Mapping) -> Option<Ink> {
 
 pub fn provider_name(model: &str) -> String {
     match model.split(':').next().unwrap_or_default() {
-        "openai" | "openai-realtime" => "OpenAI".into(),
+        "openai" | "openai-realtime" | "chatgpt-plan" => "OpenAI".into(),
         "anthropic" => "Anthropic".into(),
         "gemini" | "gemini-live" | "gemini-computer-use" => "Google".into(),
         "openrouter" => "OpenRouter".into(),
@@ -455,7 +519,8 @@ pub fn countdown_text(summary: &str, left: f64) -> String {
 /// (`config.py`'s DEFAULT_KEY_ENVS); None for models that need no key.
 pub fn key_env(model: &str) -> Option<&'static str> {
     match model.split(':').next().unwrap_or_default() {
-        "openai" | "openai-realtime" => Some("OPENAI_API_KEY"),
+        // The plan needs no key and covers no audio: the key is for speech.
+        "openai" | "openai-realtime" | "chatgpt-plan" => Some("OPENAI_API_KEY"),
         "anthropic" => Some("ANTHROPIC_API_KEY"),
         "gemini" | "gemini-live" | "gemini-computer-use" => Some("GEMINI_API_KEY"),
         "openrouter" => Some("OPENROUTER_API_KEY"),
@@ -624,6 +689,28 @@ mod tests {
     }
 
     #[test]
+    fn the_chatgpt_sign_in_is_read_and_picks_a_model() {
+        let p = Plan::outcome(
+            true,
+            "signed_in=true\r\naccount=a=b@c.d\r\nmodel=gpt-x\r\nmodel=gpt-6-luna\r\n",
+            "",
+        )
+        .unwrap();
+        assert!(p.signed_in && p.account == "a=b@c.d" && p.note.is_empty());
+        assert_eq!(p.list()[..2], ["chatgpt-plan:gpt-x", "chatgpt-plan:gpt-6-luna"]);
+        assert_eq!(p.list().len(), 2 + MODELS.len());
+        assert_eq!(p.pick("fake:demo").as_deref(), Some("chatgpt-plan:gpt-6-luna"));
+        assert_eq!(p.pick("openai:gpt-x").as_deref(), Some("chatgpt-plan:gpt-x"));
+        assert_eq!(p.pick("chatgpt-plan:gpt-x").as_deref(), Some("chatgpt-plan:gpt-x"));
+        assert_eq!(Plan::parse("signed_in=false\n"), Plan::default());
+        assert_eq!(Plan::default().pick("openai:gpt-x"), None);
+        let failed = Plan::outcome(false, "", "Traceback\nerror: no answer\n");
+        assert_eq!(failed, Err("no answer".into()));
+        assert!(Plan::outcome(false, "", "").unwrap_err().contains("cancelled"));
+        assert_eq!(provider_name("chatgpt-plan:gpt-x"), "OpenAI");
+    }
+
+    #[test]
     fn keys_go_in_the_variable_the_brain_reads() {
         assert_eq!(
             key_env("openrouter:google/gemini-3.1-flash-lite"),
@@ -646,6 +733,7 @@ mod tests {
             instructions: "Use Firefox.\nmode=drive C:\\new".into(),
             pointer: PointerSpeed::Slow,
             language: "fr".into(),
+            plan_told: true,
         };
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(""), Settings::default());

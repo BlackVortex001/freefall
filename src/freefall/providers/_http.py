@@ -76,7 +76,7 @@ def _safe_error_text(body: bytes, limit: int = 400) -> str:
     text = body.decode("utf-8", "replace")
     try:
         data = json.loads(text)
-        err = data.get("error", data) if isinstance(data, dict) else data
+        err = data.get("error", data.get("detail", data)) if isinstance(data, dict) else data
         if isinstance(err, list) and err and isinstance(err[0], dict):
             err = err[0].get("error", err[0])
         if isinstance(err, dict):

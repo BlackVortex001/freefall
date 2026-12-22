@@ -43,7 +43,8 @@ use windows::Win32::UI::Controls::RichEdit::{
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_LIMITTEXT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, VK_CONTROL, VK_SPACE,
+    EnableWindow, GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, VK_CONTROL,
+    VK_SPACE,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -86,6 +87,7 @@ const ID_VOICE: i32 = 118;
 const ID_LANGUAGE: i32 = 130;
 const ID_POINTER: i32 = 131;
 const ID_INSTRUCTIONS: i32 = 132;
+const ID_PLAN: i32 = 133;
 /// The mode buttons, in the order of MODES.
 const ID_MODES: i32 = 120;
 const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
@@ -122,6 +124,11 @@ struct Ui {
     worker: Sender<ToWorker>,
     from_worker: Receiver<ToUi>,
     settings: Settings,
+    /// The ChatGPT sign-in, a command about it at work, and the stdin that
+    /// keeps a sign-in going (closing it cancels).
+    plan: app::Plan,
+    plan_busy: bool,
+    plan_stdin: Option<std::process::ChildStdin>,
     talking: Option<Arc<AtomicBool>>,
     /// The last window in front that was not Freefall's.
     front: Option<isize>,
@@ -1072,7 +1079,8 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
 
     let mut page = vec![
         button("Back", BS_OWNERDRAW, [14, 12, 64, 28], ID_BACK),
-        label("Settings", [90, 18, 200, 18], 0),
+        label("Settings", [90, 18, 60, 18], 0),
+        button("Continue with ChatGPT", BS_OWNERDRAW, [152, 12, 146, 28], ID_PLAN),
         button("Save", BS_OWNERDRAW, [306, 12, 80, 28], ID_SAVE),
         label("Model", [26, 56, 348, 18], 0),
     ];
@@ -1089,7 +1097,7 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     page.push(models);
     page.extend([
         label(
-            "Pick one, or type any vendor:model (fake:demo needs no key).",
+            "Pick one, type any vendor:model, or use your ChatGPT plan.",
             [26, 102, 348, 18],
             ID_HINT,
         ),
@@ -1153,6 +1161,7 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     };
     app::LANGUAGES.iter().for_each(|l| add(languages, l.1));
     app::POINTER_SPEEDS.iter().for_each(|p| add(speeds, p.1));
+    app::MODELS.iter().for_each(|m| add(models, m));
     // SAFETY: controls of ours; the strings are copied.
     unsafe {
         SendMessageW(instructions, EM_LIMITTEXT, Some(WPARAM(app::MAX_INSTRUCTIONS)), None);
@@ -1163,14 +1172,6 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
             Some(WPARAM(1)),
             Some(LPARAM(w!("Ask Freefall").as_ptr() as isize)),
         );
-        for m in app::MODELS {
-            SendMessageW(
-                models,
-                CB_ADDSTRING,
-                Some(WPARAM(0)),
-                Some(LPARAM(wide(m).as_ptr() as isize)),
-            );
-        }
         for c in &page {
             let _ = ShowWindow(*c, SW_HIDE);
         }
@@ -1206,7 +1207,7 @@ fn show_page(ui: &mut Ui, settings: bool) {
             unsafe { SendMessageW(item(ui.main, id), CB_SETCURSEL, Some(WPARAM(at.unwrap_or(0))), None) };
         }
         set_text(ui.main, ID_INSTRUCTIONS, &s.instructions.replace('\n', "\r\n"));
-        show_key_state(ui.main, &s.model);
+        show_key_state(ui, &s.model);
         set_text(
             ui.main,
             ID_VOICE,
@@ -1232,13 +1233,176 @@ fn show_page(ui: &mut Ui, settings: bool) {
     refresh_home(ui);
 }
 
-fn show_key_state(main: HWND, model: &str) {
+fn show_key_state(ui: &Ui, model: &str) {
     let text = match app::key_env(model) {
+        Some(env) if model.starts_with(app::PLAN_VENDOR) => {
+            let who = if ui.plan.signed_in {
+                &ui.plan.account
+            } else {
+                "ChatGPT: not signed in"
+            };
+            let key = if read_key(env).is_some() { "saved" } else { "none" };
+            format!("{who} · OpenAI key, for speech only: {key}")
+        }
         None => "Key: this model needs none".into(),
         Some(env) if read_key(env).is_some() => format!("{env}: saved. Type a new one to replace it."),
         Some(env) => format!("{env}: not saved yet"),
     };
-    set_text(main, ID_KEY_STATE, &text);
+    set_text(ui.main, ID_KEY_STATE, &text);
+}
+
+/// Run `freefall chatgpt <action>` on its own thread; ToUi::Plan has the result.
+fn run_plan(ui: &mut Ui, action: &'static str) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if ui.plan_busy {
+        return;
+    }
+    let python = std::env::current_exe().ok().and_then(|exe| brain::bundled_python(&exe));
+    let Some(python) = python else {
+        if action != "status" {
+            append_history(ui.main, "ChatGPT sign-in needs the installed Freefall.");
+        }
+        return;
+    };
+    let child = brain::chatgpt_command(&python, action)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => return append_history(ui.main, &format!("ChatGPT sign-in cannot start: {e}")),
+    };
+    let stdin = child.stdin.take();
+    let held = if action == "login" {
+        ui.plan_stdin = stdin;
+        None
+    } else {
+        stdin
+    };
+    ui.plan_busy = true;
+    show_plan(ui);
+    let post = ui.post.clone();
+    std::thread::spawn(move || {
+        let result = child.wait_with_output().map_err(|e| e.to_string()).and_then(|o| {
+            let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            app::Plan::outcome(o.status.success(), &text(&o.stdout), &text(&o.stderr))
+        });
+        drop(held);
+        post(ToUi::Plan(action, result));
+    });
+}
+
+/// The ChatGPT button says what a click does.
+fn show_plan(ui: &Ui) {
+    let text = if ui.plan_stdin.is_some() {
+        "Cancel sign-in"
+    } else if ui.plan.signed_in {
+        "ChatGPT plan..."
+    } else {
+        "Continue with ChatGPT"
+    };
+    set_text(ui.main, ID_PLAN, text);
+    // SAFETY: a button of ours. A click while its state is read would be lost.
+    let _ = unsafe { EnableWindow(item(ui.main, ID_PLAN), !ui.plan_busy || ui.plan_stdin.is_some()) };
+}
+
+fn on_plan(ui: &mut Ui, action: &str, result: Result<app::Plan, String>) {
+    ui.plan_busy = false;
+    ui.plan_stdin = None;
+    let plan = match result {
+        Ok(plan) => plan,
+        Err(e) => {
+            show_plan(ui);
+            append_history(ui.main, &e);
+            if action != "status" {
+                message_box(ui.main, &e, MB_OK | MB_ICONWARNING);
+            }
+            return;
+        }
+    };
+    let models = item(ui.main, ID_MODEL);
+    let mut model = get_text(ui.main, ID_MODEL);
+    if plan.models != ui.plan.models {
+        // SAFETY: a list of ours; the strings are copied. Emptying it empties its field.
+        unsafe {
+            SendMessageW(models, CB_RESETCONTENT, None, None);
+            for m in plan.list() {
+                SendMessageW(models, CB_ADDSTRING, None, Some(LPARAM(wide(&m).as_ptr() as isize)));
+            }
+        }
+        set_text(ui.main, ID_MODEL, &model);
+    }
+    ui.plan = plan;
+    show_plan(ui);
+    if !ui.plan.note.is_empty() {
+        append_history(ui.main, &ui.plan.note);
+        if action != "status" {
+            message_box(ui.main, &ui.plan.note, MB_OK | MB_ICONINFORMATION);
+        }
+    }
+    if action == "login"
+        && let Some(picked) = ui.plan.pick(&ui.settings.model)
+    {
+        model = picked;
+        set_text(ui.main, ID_MODEL, &model);
+        // A new model ends the running task: then it waits for Save.
+        if ui.pill.busy() {
+            append_history(ui.main, "Signed in with ChatGPT. Save in Settings to use it.");
+        } else {
+            ui.settings.model = model.clone();
+            save_settings(&ui.settings);
+            let _ = ui.worker.send(ToWorker::Reconfigure(ui.settings.clone()));
+            append_history(ui.main, &format!("Signed in with ChatGPT. Tasks use {model}."));
+            refresh_home(ui);
+        }
+        if !ui.settings.plan_told {
+            ui.settings.plan_told = true;
+            save_settings(&ui.settings);
+            message_box(
+                ui.main,
+                "You're using your ChatGPT plan.\n\nEligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings.\n\nPush to talk is not part of the plan: it needs an OpenAI key.",
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+    }
+    show_key_state(ui, model.trim());
+}
+
+/// The ChatGPT button: sign in, cancel that, or what a signed-in person can do.
+fn plan_clicked(ui: &mut Ui) {
+    if ui.plan_stdin.take().is_some() {
+        return; // its end comes as ToUi::Plan
+    }
+    if !ui.plan.signed_in {
+        return run_plan(ui, "login");
+    }
+    // SAFETY: a popup menu of ours, destroyed after use, under our own button.
+    let chosen = unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | MF_GRAYED,
+            0,
+            &wide(&ui.plan.account.replace('&', "&&")),
+        );
+        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Manage usage"));
+        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Sign out"));
+        let mut r = RECT::default();
+        let _ = GetWindowRect(item(ui.main, ID_PLAN), &mut r);
+        let flags = TPM_RETURNCMD | TPM_NONOTIFY;
+        let chosen = TrackPopupMenu(menu, flags, r.left, r.bottom, Some(0), ui.main, None).0;
+        let _ = DestroyMenu(menu);
+        chosen
+    };
+    match chosen {
+        1 => {
+            if let Err(e) = win::launch::shell_open(app::USAGE_URL, None) {
+                append_history(ui.main, &e);
+            }
+        }
+        2 => run_plan(ui, "logout"),
+        _ => {}
+    }
 }
 
 /// The mode in use, its hint, the model line, and Send or Stop.
@@ -1257,7 +1421,11 @@ fn refresh_home(ui: &Ui) {
         }
     }
     set_text(ui.main, ID_HINT, app::mode_name(s.mode).1);
-    set_text(ui.main, ID_FOOT, &format!("{} · Esc twice stops", s.model));
+    let model = match s.model.strip_prefix(app::PLAN_VENDOR) {
+        Some(m) => format!("Using ChatGPT plan: {m}"),
+        None => s.model.clone(),
+    };
+    set_text(ui.main, ID_FOOT, &format!("{model} · Esc twice stops"));
     let busy = ui.pill.busy();
     if !on_settings(ui.main) {
         // SAFETY: our own buttons.
@@ -1382,15 +1550,19 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             let _ = ui.voice.send(None);
             let _ = ui.worker.send(ToWorker::Stop);
         }
-        ID_SETTINGS => show_page(ui, true),
+        ID_SETTINGS => {
+            show_page(ui, true);
+            run_plan(ui, "status"); // it can have ended meanwhile
+        }
+        ID_PLAN => plan_clicked(ui),
         ID_BACK => show_page(ui, false),
-        ID_MODEL if code == CBN_EDITCHANGE => show_key_state(ui.main, get_text(ui.main, ID_MODEL).trim()),
+        ID_MODEL if code == CBN_EDITCHANGE => show_key_state(ui, get_text(ui.main, ID_MODEL).trim()),
         ID_MODEL if code == CBN_SELCHANGE => {
             // The list's text is not in the field yet.
             // SAFETY: a combo box of ours.
             let i = unsafe { SendMessageW(item(ui.main, ID_MODEL), CB_GETCURSEL, None, None) }.0;
-            if let Some(m) = app::MODELS.get(i as usize) {
-                show_key_state(ui.main, m);
+            if let Some(m) = ui.plan.list().get(i as usize) {
+                show_key_state(ui, m);
             }
         }
         _ if (ID_MODES..ID_MODES + 4).contains(&id) => {
@@ -1954,6 +2126,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
         }
         ToUi::Ink(ink) => draw_ink(ui, ink),
         ToUi::Held(_) => {}
+        ToUi::Plan(action, result) => return on_plan(ui, action, result),
     }
     if news {
         show_pill(ui);
@@ -2528,6 +2701,9 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         worker,
         from_worker,
         settings: Settings::default(),
+        plan: Default::default(),
+        plan_busy: false,
+        plan_stdin: None,
         talking: None,
         front: None,
         voice,
@@ -2567,6 +2743,12 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     ui.settings.instructions = "Answer in French.\nOpen links in Firefox.".into();
     show_page(&mut ui, true);
     shoot("3-settings", w.main, 0)?;
+    let plan = "signed_in=true\naccount=someone@example.com\nmodel=gpt-6-luna";
+    ui.settings.plan_told = true;
+    on_plan(&mut ui, "status", Ok(app::Plan::parse(plan)));
+    set_text(w.main, ID_MODEL, "chatgpt-plan:gpt-6-luna");
+    show_key_state(&ui, "chatgpt-plan:gpt-6-luna");
+    shoot("3b-settings-chatgpt", w.main, 0)?;
     toggle_main(w.main);
 
     ui.pill.listen(false);
@@ -2745,6 +2927,9 @@ fn run_inner() -> Result<(), String> {
             worker: to_worker,
             from_worker: ui_rx,
             settings,
+            plan: Default::default(),
+            plan_busy: false,
+            plan_stdin: None,
             talking: None,
             front: None,
             voice: voice_tx,
@@ -2799,6 +2984,13 @@ fn run_inner() -> Result<(), String> {
     }
     // SAFETY: the hook set above (a null one is refused harmlessly).
     let _ = unsafe { UnhookWinEvent(foreground) };
+    // Again after WM_DESTROY: it finds `Ui` in use when Quit comes under a menu
+    // or message box of ours, and the join below would then never end.
+    with_ui(|ui| {
+        let _ = ui.worker.send(ToWorker::Quit);
+        answer_confirm(ui, false);
+        ui.plan_stdin = None;
+    });
     // The worker must not wait for this thread to change the pill's style.
     // SAFETY: our own window.
     let _ = unsafe { DestroyWindow(pill) };

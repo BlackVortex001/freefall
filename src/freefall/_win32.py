@@ -42,3 +42,27 @@ def ensure_dpi_aware() -> None:
         if shcore.GetProcessDpiAwareness(None, ctypes.byref(current)) != 0 or current.value != per_monitor:
             raise RuntimeError("Per-monitor DPI awareness unavailable. Run Freefall in a fresh Python process.")
     _DPI_AWARE = True
+
+
+class _Blob(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint32), ("data", ctypes.c_void_p)]
+
+
+def dpapi(data: bytes, *, protect: bool) -> bytes:
+    """Encrypt or decrypt `data` for this Windows user on this computer (DPAPI)."""
+    crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
+    free = ctypes.WinDLL("kernel32").LocalFree
+    free.argtypes, free.restype = [ctypes.c_void_p], ctypes.c_void_p
+    call = crypt32.CryptProtectData if protect else crypt32.CryptUnprotectData
+    blob = ctypes.POINTER(_Blob)
+    call.argtypes = [blob, *[ctypes.c_void_p] * 4, ctypes.c_uint32, blob]
+    call.restype = ctypes.c_int
+    held = ctypes.create_string_buffer(data, len(data))
+    source, result = _Blob(len(data), ctypes.addressof(held)), _Blob()
+    ui_forbidden = 1
+    if not call(ctypes.byref(source), None, None, None, None, ui_forbidden, ctypes.byref(result)):
+        raise OSError(f"Windows data protection failed (error {ctypes.get_last_error()})")
+    try:
+        return ctypes.string_at(result.data, result.size)
+    finally:
+        free(result.data)
