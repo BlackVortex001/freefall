@@ -286,6 +286,12 @@ pub struct MemorySet {
     pub text: String,
 }
 
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InstructionsSet {
+    pub text: String,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum RoutineAction {
@@ -382,6 +388,8 @@ pub enum ClientEvent {
     AxResult(AxResult),
     AxElements(AxElements),
     MemorySet(MemorySet),
+    InstructionsSet(InstructionsSet),
+    TaskResume,
     RoutinesSet(RoutinesSet),
     AnswerInsert(AnswerInsert),
     DrawEvent(DrawEvent),
@@ -420,6 +428,8 @@ impl ClientEvent {
             ev::AX_RESULT => ClientEvent::AxResult(d(kind, data)?),
             ev::AX_ELEMENTS => ClientEvent::AxElements(d(kind, data)?),
             ev::MEMORY_SET => ClientEvent::MemorySet(d(kind, data)?),
+            ev::INSTRUCTIONS_SET => ClientEvent::InstructionsSet(d(kind, data)?),
+            ev::TASK_RESUME => d::<Empty>(kind, data).map(|_| ClientEvent::TaskResume)?,
             ev::ROUTINES_SET => ClientEvent::RoutinesSet(d(kind, data)?),
             ev::ANSWER_INSERT => ClientEvent::AnswerInsert(d(kind, data)?),
             ev::DRAW_EVENT => ClientEvent::DrawEvent(d(kind, data)?),
@@ -447,6 +457,8 @@ impl ClientEvent {
             ClientEvent::AxResult(_) => ev::AX_RESULT,
             ClientEvent::AxElements(_) => ev::AX_ELEMENTS,
             ClientEvent::MemorySet(_) => ev::MEMORY_SET,
+            ClientEvent::InstructionsSet(_) => ev::INSTRUCTIONS_SET,
+            ClientEvent::TaskResume => ev::TASK_RESUME,
             ClientEvent::RoutinesSet(_) => ev::ROUTINES_SET,
             ClientEvent::AnswerInsert(_) => ev::ANSWER_INSERT,
             ClientEvent::DrawEvent(_) => ev::DRAW_EVENT,

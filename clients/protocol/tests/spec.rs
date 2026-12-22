@@ -177,6 +177,7 @@ fn client_payloads_round_trip_with_every_field() {
     check::<AxElements>(&s, "AXElements");
     check::<AxResult>(&s, "AXResult");
     check::<MemorySet>(&s, "MemorySet");
+    check::<InstructionsSet>(&s, "InstructionsSet");
     check::<RoutinesSet>(&s, "RoutinesSet");
     check::<RoutinePlan>(&s, "RoutinePlan");
     check::<RoutineStep>(&s, "RoutineStep");

@@ -477,6 +477,11 @@ class Brain:
         self.timings: list[ActionTiming] = []
         self.extra_images: list[Frame] = []
         self.interrupted = asyncio.Event()
+        # The app's user paused or corrected the running task (server/session.py):
+        # set until the loop has waited in `wait_resumed`, which returns True
+        # when they gave a correction. None: an interrupt never holds the run.
+        self.user_paused = False
+        self.wait_resumed = None
         # A terminal confirmation is open, and when the last one opened and
         # closed (time.monotonic): see ANSWER_KEY and _answers_prompt.
         self._answering = False
@@ -571,6 +576,15 @@ class Brain:
                 self._log("refocus", line="", result="pending_cleared", reason=reason)
         self.interrupted.set()
         self._log("interrupt", reason=reason)
+
+    def correct(self, text: str) -> None:
+        """The user changed the running task. The request itself grows, so the
+        risk check and the done check judge the corrected task too."""
+        self.task = f"{self.task} (the user then corrected this while it ran: {text})"
+        self.feedback.append(
+            f"The user corrected the task: {text!r}. It wins over the original request where they differ. "
+            "Keep the finished work that still fits and change only what follows."
+        )
 
     def add_utterance(self, text: str) -> None:
         """Final transcript. If the task started from a partial, upgrade it."""
@@ -1401,6 +1415,10 @@ class Brain:
             )
         else:
             verdict = await self._finalize(cmd, await assessment)
+        if verdict.action == "deny" and self.user_paused:
+            # The pause closed the question; the user did not say no.
+            self._skip_stopped(cmd, timing, held)
+            return
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -2387,12 +2405,22 @@ class Brain:
                 self.print("interrupted: waiting for the user to be idle for 1.5 s")
                 while self.user_idle and self.user_idle() < 1.5 and not self.killswitch.stopped:
                     await asyncio.sleep(0.1)
+                if self.user_paused:
+                    held_t = self.clock.now()
+                    if await self.wait_resumed():
+                        start = self.clock.now()  # corrected: a full budget for what follows
+                        self.cfg.max_turns += turn
+                    else:
+                        start += self.clock.now() - held_t
+                    self.user_paused = False
                 self.interrupted.clear()
                 self.feedback.append("The user interrupted; re-check the screen before acting.")
             if (why := await self._wait_frames()) is not None:
                 result.status, result.error = "error", f"the app stopped sending the screen: {why}"
                 self.print(f"stopped: {result.error}")
                 break
+            if self.user_paused:
+                continue
             turn += 1
             early = None
             if (
@@ -2427,7 +2455,7 @@ class Brain:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     raise
-                if p is not None and p >= self.cfg.early_done_threshold:
+                if p is not None and p >= self.cfg.early_done_threshold and not self.user_paused:
                     turn_task.cancel()
                     await asyncio.gather(turn_task, return_exceptions=True)
                     self._hold = None
@@ -2494,6 +2522,10 @@ class Brain:
             if self.killswitch.stopped:  # also when a line stopped it after the stream ended
                 result.status, result.summary = "stopped", self.killswitch.reason or "stopped"
                 break
+            if self.user_paused:
+                self._done_summary = None  # nothing ends while the user holds the task
+                turn -= 1
+                continue
             if self.cfg.guide and self._showed and (self._done_summary is not None or not self._inspected):
                 # Answered (or nothing more to look at): the user acts next.
                 # Nothing changed on screen, so there is nothing to verify.
@@ -2562,6 +2594,10 @@ class Brain:
                         f"(the latest screenshot does not show the claimed effect; {why})"
                     )
                     break
+                if self.user_paused:
+                    self._done_summary = None
+                    turn -= 1
+                    continue
                 result.status, result.summary = "done", summary
                 break
             # Let the screen react before the next observation.

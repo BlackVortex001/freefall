@@ -57,6 +57,12 @@ on one side and not here fails the tests.
   brain (`client.state.frontmost_app` is the target's name or null).
 - Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
   that draws clears its drawings on one Esc and says so (`draw.event` cleared).
+- A client with the `steer` capability holds the running planner task instead of
+  ending it: `computer.input.nack` with scope `user-input` pauses it (label
+  `On hold`, an open question is withdrawn), `task.resume` goes on, and the next
+  `input.text.append` or push to talk corrects it. Until the label leaves
+  `On hold` the client refuses every command. Paused for 5 minutes, it stops.
+  Without the capability a nack ends the task.
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.

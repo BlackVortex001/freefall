@@ -36,6 +36,8 @@ pub struct WinInput {
     held: Held,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
+    /// Drive: the time the pointer takes to cross a screen; 0 jumps.
+    glide_ms: u64,
 }
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
@@ -260,12 +262,68 @@ fn layout_fn(layout: HKL) -> impl Fn(char) -> Option<i16> {
 }
 
 impl WinInput {
+    pub fn gliding(ms: u64) -> Self {
+        WinInput {
+            glide_ms: ms,
+            ..WinInput::default()
+        }
+    }
+
     fn drive(&mut self, events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<&'static str, String> {
         // SAFETY: GetAsyncKeyState only reads key state.
         keys::modifier_guard(
             &|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0,
             &keys::held_vks(&self.held),
         )?;
+        let user_input = monitor::user_input_count;
+        let before = user_input();
+        Self::on_target(events, target)?;
+        let (screen, front_layout) = screen_and_layout();
+        if self.glide_ms > 0
+            && let Some(PlannedEvent::MouseMove { x, y }) = events.first()
+        {
+            let mut at = POINT::default();
+            // SAFETY: valid out pointer.
+            let known = unsafe { GetCursorPos(&mut at) }.is_ok();
+            let path = keys::glide_path((at.x as f64, at.y as f64), (*x, *y), self.glide_ms);
+            for (x, y) in path.into_iter().filter(|_| known) {
+                send(&keys::records(&[PlannedEvent::MouseMove { x, y }], screen)?);
+                std::thread::sleep(Duration::from_millis(keys::GLIDE_STEP_MS));
+                if user_input() != before {
+                    return Err("interrupted: user input while the pointer moved".into());
+                }
+            }
+            Self::on_target(events, target)?; // a window may have moved meanwhile
+        }
+        let layout = self.held_layout.for_batch(front_layout);
+        // Checked again before each typed character after the first (#939
+        // review): Esc, a takeover, a held modifier or another window in
+        // front stops the line within one pause.
+        // SAFETY: GetAsyncKeyState only reads key state.
+        let modifiers =
+            |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
+        // SAFETY: a plain read.
+        let front = || unsafe { GetForegroundWindow() }.0 as isize;
+        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
+        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
+        let driven = keys::drive(
+            events,
+            screen,
+            &layout_fn(layout),
+            &mut self.held,
+            &mut send,
+            &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
+            &mut |ms, held| {
+                std::thread::sleep(Duration::from_millis(ms));
+                watch.check(held)
+            },
+        );
+        self.held_layout.after_batch(&self.held, layout);
+        driven?;
+        Ok("hid-events")
+    }
+
+    fn on_target(events: &[PlannedEvent], target: Option<TargetBinding>) -> Result<(), String> {
         if let Some(target) = target {
             // Private mode: the pointer and the keys stay on the bound app,
             // as in background mode. Checked before anything is sent.
@@ -294,34 +352,7 @@ impl WinInput {
                 owned_by(front, target),
             )?;
         }
-        let (screen, front_layout) = screen_and_layout();
-        let layout = self.held_layout.for_batch(front_layout);
-        // Checked again before each typed character after the first (#939
-        // review): Esc, a takeover, a held modifier or another window in
-        // front stops the line within one pause.
-        let user_input = monitor::user_input_count;
-        // SAFETY: GetAsyncKeyState only reads key state.
-        let modifiers =
-            |held: &Held| keys::modifier_guard(&|vk| unsafe { GetAsyncKeyState(vk as i32) } < 0, &keys::held_vks(held));
-        // SAFETY: a plain read.
-        let front = || unsafe { GetForegroundWindow() }.0 as isize;
-        let on_target = |w: isize| target.is_none_or(|t| owned_by(HWND(w as *mut _), t));
-        let mut watch = keys::TypingWatch::new(&user_input, &modifiers, &front, &on_target);
-        let driven = keys::drive(
-            events,
-            screen,
-            &layout_fn(layout),
-            &mut self.held,
-            &mut send,
-            &mut |ms| std::thread::sleep(Duration::from_millis(ms)),
-            &mut |ms, held| {
-                std::thread::sleep(Duration::from_millis(ms));
-                watch.check(held)
-            },
-        );
-        self.held_layout.after_batch(&self.held, layout);
-        driven?;
-        Ok("hid-events")
+        Ok(())
     }
 }
 

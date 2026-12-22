@@ -9,7 +9,6 @@ use std::sync::mpsc::Sender;
 use freefall_client_core::lines::{self, Line};
 use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::{BrainEvent, Mode};
-use freefall_client_core::safety::UserEventKind;
 
 pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
 /// The model when none is saved: the scripted demo, no key and no network.
@@ -51,12 +50,16 @@ pub enum ToUi {
     Say(String),
     /// Where the next command acts (global physical pixels), and what it is.
     Point(Option<[f64; 2]>, String),
-    /// Ask the person; send the answer on `reply` (false when the countdown ends).
+    /// Ask the person; send the answer on `reply` (false when the countdown
+    /// ends, None when they correct the task instead).
     Confirm {
         summary: String,
         seconds: f64,
-        reply: Sender<bool>,
+        reply: Sender<Option<bool>>,
     },
+    /// The running task is on hold (true: only the mouse moved, so it goes on
+    /// by itself), or no longer.
+    Held(Option<bool>),
     /// The task ended: hide the companion.
     Idle,
     /// Guide mode ink to draw (global physical pixels), or `Ink::Clear`.
@@ -66,7 +69,11 @@ pub enum ToUi {
 /// Window -> worker thread.
 #[derive(Debug)]
 pub enum ToWorker {
+    /// A task, or a correction of the running one.
     Task(String),
+    /// Hold the running task, and go on with it.
+    Pause,
+    Resume,
     Stop,
     Mode(Mode),
     /// PCM16, 24 kHz, mono, while the talk keys are held.
@@ -95,6 +102,73 @@ pub struct Settings {
     pub private: String,
     /// The person accepted what is sent and to whom (asked once, before any frame).
     pub disclosed_to: Option<String>,
+    /// The person's standing instructions, sent to the model with every task.
+    pub instructions: String,
+    pub pointer: PointerSpeed,
+    /// The language spoken (LANGUAGES); empty until it is taken from Windows.
+    pub language: String,
+}
+
+/// How fast the pointer crosses the screen in Drive.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum PointerSpeed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+}
+
+pub const POINTER_SPEEDS: [(PointerSpeed, &str); 3] = [
+    (PointerSpeed::Slow, "Slow"),
+    (PointerSpeed::Normal, "Normal"),
+    (PointerSpeed::Fast, "Fast"),
+];
+
+impl PointerSpeed {
+    /// Milliseconds for a move across a screen; a short one takes less.
+    pub fn ms(self) -> u64 {
+        match self {
+            PointerSpeed::Slow => 700,
+            PointerSpeed::Normal => 300,
+            PointerSpeed::Fast => 100,
+        }
+    }
+}
+
+/// Push-to-talk languages: the brain's `--stt-language` code, its name, and
+/// Windows' primary language number.
+pub const LANGUAGES: [(&str, &str, u16); 5] = [
+    ("auto", "Automatic", 0),
+    ("fr", "Français", 0x0C),
+    ("en", "English", 0x09),
+    ("ar", "العربية", 0x01),
+    ("es", "Español", 0x0A),
+];
+
+/// The spoken language for Windows' own (a LANGID).
+pub fn language_of(langid: u16) -> &'static str {
+    LANGUAGES.iter().find(|l| l.2 == langid & 0x3FF).map_or("auto", |l| l.0)
+}
+
+/// The most the brain takes (MAX_INSTRUCTIONS_CHARS in server/session.py).
+pub const MAX_INSTRUCTIONS: usize = 2000;
+
+/// Text of several lines as one settings line, and back.
+fn escaped(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('\r', "").replace('\n', "\\n")
+}
+
+fn unescaped(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        match if c == '\\' { chars.next() } else { None } {
+            Some('n') => out.push('\n'),
+            Some(other) => out.push(other),
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 impl Default for Settings {
@@ -107,6 +181,9 @@ impl Default for Settings {
             speak: false,
             private: String::new(),
             disclosed_to: None,
+            instructions: String::new(),
+            pointer: PointerSpeed::default(),
+            language: String::new(),
         }
     }
 }
@@ -122,6 +199,12 @@ impl Settings {
                 "drive_allowed" => s.drive_allowed = v == "true",
                 "private" => s.private = v.into(),
                 "speak" => s.speak = v == "true",
+                "instructions" => s.instructions = unescaped(v),
+                "pointer" => {
+                    let known = POINTER_SPEEDS.iter().find(|p| p.1 == v);
+                    s.pointer = known.map_or(s.pointer, |p| p.0);
+                }
+                "language" if LANGUAGES.iter().any(|l| l.0 == v) => s.language = v.into(),
                 "disclosed_to" if !v.is_empty() => s.disclosed_to = Some(v.into()),
                 _ => {}
             }
@@ -134,13 +217,16 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\n",
+            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\n",
             self.model,
             self.mode.as_str(),
             self.drive_allowed,
             self.speak,
             self.private,
-            self.disclosed_to.as_deref().unwrap_or_default()
+            self.disclosed_to.as_deref().unwrap_or_default(),
+            escaped(&self.instructions),
+            self.pointer,
+            self.language
         )
     }
 
@@ -325,17 +411,6 @@ pub fn timed(line: ToUi, took: std::time::Duration) -> ToUi {
     }
 }
 
-/// Why a task the user interrupted stopped; the brain's event has only its title.
-pub fn takeover_line(kind: UserEventKind) -> String {
-    let what = match kind {
-        UserEventKind::MouseMove => "the mouse moved",
-        UserEventKind::MouseDown | UserEventKind::MouseUp => "a mouse button was pressed",
-        UserEventKind::Scroll => "the mouse wheel turned",
-        UserEventKind::KeyDown { .. } | UserEventKind::KeyUp => "a key was pressed",
-    };
-    format!("Stopped: {what} while Freefall was working, so it gave you back control")
-}
-
 /// The task is over: done or stopped, or the brain went back to listening
 /// (as the core treats "Paused" and "Listening"). Frames stop here.
 pub fn task_ended(event: &BrainEvent) -> bool {
@@ -430,7 +505,7 @@ pub fn mode_name(m: Mode) -> (&'static str, &'static str) {
         Mode::DryRun => ("Dry-run", "Plans only: nothing is clicked or typed."),
         Mode::Background => ("Background", "Works in one app with its own pointer; yours stays free."),
         Mode::Guide => ("Guide", "Explains and points, never acts."),
-        Mode::Drive => ("Drive", "Uses your real mouse and keyboard. Touch them to take over."),
+        Mode::Drive => ("Drive", "Uses your real mouse and keyboard. Touch them to pause it."),
     }
 }
 
@@ -568,9 +643,17 @@ mod tests {
             speak: true,
             private: "notepad".into(),
             disclosed_to: Some("OpenRouter".into()),
+            instructions: "Use Firefox.\nmode=drive C:\\new".into(),
+            pointer: PointerSpeed::Slow,
+            language: "fr".into(),
         };
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(""), Settings::default());
+        for (speed, name) in POINTER_SPEEDS {
+            assert_eq!(format!("{speed:?}"), name, "saved as it is listed");
+        }
+        assert_eq!((language_of(0x040C), language_of(0x0C0C)), ("fr", "fr"));
+        assert_eq!(language_of(0x0407), "auto", "German is not listed");
         let sneaky = Settings::parse("mode=drive\ndrive_allowed=false\n");
         assert_eq!(sneaky.mode, Mode::DryRun, "Drive needs its own consent");
         assert!(!s.needs_disclosure(false));
@@ -688,9 +771,6 @@ mod tests {
         assert!(steps.is_some_and(|n| n < 20), "{steps:?}");
         let took = std::time::Duration::from_millis(8300);
         assert!(matches!(timed(ToUi::Line("Done: x".into()), took), ToUi::Line(l) if l == "Done: x (8 s)"));
-        let line = takeover_line(UserEventKind::MouseMove);
-        assert!(line.contains("the mouse moved"));
-        assert_eq!(tone(&line), Tone::Bad);
         assert_eq!(tone("Error: x"), Tone::Bad);
         assert_eq!(tone("Saved."), Tone::Plain);
     }

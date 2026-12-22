@@ -16,6 +16,8 @@ pub enum Phase {
         click: bool,
     },
     Working,
+    /// The task waits for the person: a field to correct it, and Resume.
+    Held,
     /// A question with a countdown (its text is in the window state).
     Confirm,
     Done {
@@ -33,23 +35,45 @@ pub struct Pill {
     /// The last reply, and the last result or error, of this task.
     reply: Option<String>,
     line: Option<String>,
+    /// The task is on hold (`ToUi::Held`), whatever shows now.
+    held: Option<bool>,
 }
 
 impl Pill {
     pub fn listen(&mut self, click: bool) {
         *self = Pill {
             phase: Phase::Listening { click },
+            task: std::mem::take(&mut self.task),
+            held: self.held,
             ..Pill::default()
         };
     }
 
+    /// A task, or what corrects the one on hold (empty when it was spoken).
     pub fn work(&mut self, task: &str, step: &str) {
+        let same = task.is_empty() && self.held.is_some();
         *self = Pill {
             phase: Phase::Working,
-            task: task.into(),
+            task: if same {
+                std::mem::take(&mut self.task)
+            } else {
+                task.into()
+            },
             step: step.into(),
+            held: self.held,
             ..Pill::default()
         };
+    }
+
+    /// On hold until the person says: a field and Resume. After a mere mouse
+    /// move the task goes on by itself, so Correct stays where it was.
+    pub fn waits(&self) -> bool {
+        self.phase == Phase::Held && self.held != Some(true)
+    }
+
+    /// A task runs or waits: what the person says now corrects it.
+    pub fn busy(&self) -> bool {
+        matches!(self.phase, Phase::Working | Phase::Held | Phase::Confirm)
     }
 
     pub fn ask(&mut self) {
@@ -74,13 +98,24 @@ impl Pill {
 
     /// Follow what the worker reports.
     pub fn on(&mut self, m: &ToUi) {
+        if let ToUi::Held(held) = m {
+            self.held = *held;
+            self.phase = match (self.phase, held) {
+                (Phase::Working, Some(_)) => Phase::Held,
+                (Phase::Held, None) => {
+                    self.line = None; // why the last correction failed
+                    Phase::Working
+                }
+                (p, _) => p,
+            };
+        }
         // The person is talking: news of the last task is only for the history.
         if matches!(self.phase, Phase::Listening { .. }) {
             return;
         }
         match m {
             ToUi::Status(s) => {
-                if matches!(s.as_str(), "Thinking" | "Working") && self.phase != Phase::Confirm {
+                if matches!(s.as_str(), "Thinking" | "Working") && self.phase != Phase::Confirm && self.held.is_none() {
                     self.phase = Phase::Working;
                 }
                 self.step = s.clone();
@@ -93,12 +128,19 @@ impl Pill {
                     self.finish();
                 }
             }
-            ToUi::Idle => self.finish(),
+            ToUi::Idle => {
+                self.held = None;
+                self.finish();
+            }
             _ => {}
         }
     }
 
     fn finish(&mut self) {
+        if self.held.is_some() {
+            self.phase = Phase::Held; // only the correction failed (nothing heard)
+            return;
+        }
         let done = matches!(self.phase, Phase::Done { .. });
         self.phase = match self.line.take() {
             // The answer says more than "Done: <what was asked>".
@@ -126,6 +168,11 @@ impl Pill {
             Phase::Listening { click: true } => ("Listening…", ""),
             Phase::Working if self.task.is_empty() => (self.step.as_str(), "Esc twice stops"),
             Phase::Working => return (cut(&self.task, 60), format!("{} · Esc twice stops", self.step)),
+            Phase::Held => match &self.line {
+                Some(l) => (l.as_str(), ""),
+                None if self.held == Some(true) => ("On hold until the mouse rests", ""),
+                None => ("On hold", ""),
+            },
             Phase::Done { .. } => (self.reply.as_deref().unwrap_or_default(), ""),
         };
         (cut(main, MAX_CHARS), hint.into())
@@ -215,6 +262,30 @@ mod tests {
         assert_eq!(p.phase, Phase::Done { ok: false });
         p.work("", "Transcribing");
         assert_eq!(p.text().0, "Transcribing");
+    }
+
+    #[test]
+    fn a_held_task_keeps_its_name_and_outlives_a_failed_correction() {
+        let mut p = Pill::default();
+        p.work("open youtube", "Working");
+        p.on(&ToUi::Held(Some(false)));
+        assert!(p.waits() && p.busy());
+        p.on(&ToUi::Status("Thinking".into())); // sent before the brain knew
+        assert_eq!(p.phase, Phase::Held);
+        p.listen(false);
+        p.on(&ToUi::Status("On hold".into()));
+        p.work("", "Transcribing");
+        assert_eq!(p.text().0, "open youtube");
+        p.on(&line("Error: No speech heard"));
+        assert_eq!((p.phase, p.text().0.as_str()), (Phase::Held, "Error: No speech heard"));
+        p.on(&ToUi::Held(None));
+        assert_eq!((p.phase, p.text().0.as_str()), (Phase::Working, "open youtube"));
+        // The end of the task ends the hold.
+        p.on(&ToUi::Held(Some(true)));
+        assert!(p.phase == Phase::Held && !p.waits());
+        p.on(&line("Stopped: open youtube"));
+        p.on(&ToUi::Idle);
+        assert_eq!(p.phase, Phase::Done { ok: false });
     }
 
     #[test]

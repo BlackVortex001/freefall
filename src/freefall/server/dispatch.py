@@ -177,6 +177,7 @@ class WireGate(SafetyGate):
             else (verdict.reason if verdict.reason.startswith("the focused element") else "")
         )
         what = f"{cmd.raw} ({target})" if target else describe_command(cmd)
+        s.asking = key
         approved = await s.request(
             key,
             "confirm.request",
@@ -186,7 +187,8 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
-        await s.label("Working")
+        if not s.paused:
+            await s.label("Working")
         return approved is True
 
     async def finalize(self, cmd, v):
@@ -560,6 +562,8 @@ class SessionBrain(Brain):
             # A previous click may have succeeded. Its screen cannot verify the refused step.
             self._refused_turn = True
             self.interrupt("command rejected")
+            if self.user_paused:
+                return  # the pause took it back: the run holds, then looks again
             if error == "stale_target":
                 if not await s.ring.wait_for(lambda f: f.seq > frame.seq, 5):
                     self.killswitch.trigger("no fresh frame")

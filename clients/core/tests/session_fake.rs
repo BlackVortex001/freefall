@@ -885,7 +885,7 @@ fn open_runs_in_drive_and_a_link_only_after_a_yes() {
                 "the host is named: {}",
                 r.summary
             );
-            answer
+            Some(answer)
         }));
         c.start(Duration::from_secs(1)).unwrap();
         let create = brain.expect("session.create");
@@ -943,7 +943,7 @@ fn clicking_now_opens_the_link_and_esc_does_not() {
         let mut brain = Brain(brain_end);
         brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
         let mut c = Client::new(cfg, client_end, backends);
-        c.set_confirm_asker(Box::new(|_| true));
+        c.set_confirm_asker(Box::new(|_| Some(true)));
         c.start(Duration::from_secs(1)).unwrap();
         brain.expect("session.create");
         assert!(c.capture_once().unwrap());
@@ -1109,7 +1109,7 @@ fn an_asked_confirmation_goes_to_the_person_and_their_answer_to_the_brain() {
     let (seen, next) = (asked.clone(), answers.clone());
     c.set_confirm_asker(Box::new(move |r| {
         seen.borrow_mut().push((r.summary.clone(), r.countdown_s));
-        next.borrow_mut().remove(0)
+        Some(next.borrow_mut().remove(0))
     }));
     for (id, approved) in [("k1", true), ("k2", false)] {
         request(&mut brain, id);
@@ -1138,7 +1138,7 @@ fn esc_twice_while_the_person_decides_turns_a_yes_into_a_no() {
     let during = pending.clone();
     c.set_confirm_asker(Box::new(move |_| {
         during.borrow_mut().extend([esc(1.0), esc(1.2)]);
-        true
+        Some(true)
     }));
     brain.say(
         "confirm.request",
@@ -1341,4 +1341,99 @@ fn off_target_window_hints_stay_gated_to_exact_windows_background_post_failures(
     );
     assert_eq!(r[0]["error"], "no_target_app");
     assert!(c.refusal_hints().next().is_none());
+}
+
+/// A Drive session of a client that holds tasks (`steer`).
+fn steer_session() -> (Client<MemTransport>, Brain, FakeHandles) {
+    let (mut c, brain, h) = drive_session();
+    c.cfg.steer = true;
+    (c, brain, h)
+}
+
+fn label(c: &mut Client<MemTransport>, brain: &mut Brain, label: &str) {
+    brain.say("computer.label.updated", json!({ "label": label }));
+    c.pump(T).unwrap();
+}
+
+fn moved() -> UserEvent {
+    UserEvent {
+        kind: UserEventKind::MouseMove,
+        tag: 0,
+        t: 1.0,
+    }
+}
+
+#[test]
+fn a_held_task_refuses_commands_until_the_brain_goes_on() {
+    let (mut c, mut brain, h) = steer_session();
+    c.set_user_monitor(monitor(vec![vec![], vec![CLICK]]));
+    brain.say(
+        "computer.commands",
+        json!({"cmds": [cmd("c1", "press a"), cmd("c2", "press b")]}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["cmd_ids"], json!(["c2"]));
+    brain.expect("computer.command.results");
+    assert_eq!(c.held(), Some(false), "a click waits for the person");
+    assert_eq!(c.take_takeover(), None, "the task did not end");
+    // Sent before the brain read the nack: never runs.
+    let r = command(&mut brain, &mut c, json!([cmd("c3", "press c")]));
+    assert_eq!(r[0]["error"], json!("bad_command: interrupted by the user"));
+    // An older label does not end the hold; the one after "On hold" does.
+    label(&mut c, &mut brain, "Thinking");
+    assert!(c.held().is_some());
+    label(&mut c, &mut brain, "On hold");
+    c.resume().unwrap();
+    brain.expect("task.resume");
+    label(&mut c, &mut brain, "Thinking");
+    assert_eq!(c.held(), None);
+    let r = command(&mut brain, &mut c, json!([cmd("c4", "press d")]));
+    assert_eq!(r[0]["ok"], json!(true));
+    let keys: Vec<String> = h.posted.borrow().iter().map(|(_, e)| e.to_string()).collect();
+    assert_eq!(keys, ["key_down a", "key_up a", "key_down d", "key_up d"]);
+}
+
+#[test]
+fn only_mouse_movement_goes_on_by_itself_and_only_once_still() {
+    for click in [false, true] {
+        let (mut c, mut brain, _h) = steer_session();
+        c.pause(true).unwrap();
+        brain.expect("computer.input.nack");
+        label(&mut c, &mut brain, "On hold");
+        std::thread::sleep(Duration::from_millis(1200));
+        c.on_user_event(if click { CLICK } else { moved() }).unwrap();
+        c.resume_when_still().unwrap();
+        std::thread::sleep(Duration::from_millis(1200));
+        c.resume_when_still().unwrap();
+        assert!(brain.idle(), "moved 1.2 s ago");
+        std::thread::sleep(Duration::from_millis(900));
+        c.resume_when_still().unwrap();
+        c.resume_when_still().unwrap();
+        if click {
+            assert!(brain.idle(), "a click waits for Resume");
+        } else {
+            brain.expect("task.resume");
+            assert!(brain.idle(), "asked once");
+        }
+    }
+}
+
+#[test]
+fn speaking_up_during_a_question_holds_the_task_before_the_no() {
+    let (mut c, mut brain, _h) = steer_session();
+    c.cfg.confirm = ConfirmPolicy::Ask;
+    c.set_confirm_asker(Box::new(|_| None));
+    let ask = json!({"confirm_id": "k1", "summary": "send", "countdown_s": 30});
+    brain.say("confirm.request", ask.clone());
+    c.pump(T).unwrap();
+    brain.expect("computer.input.nack"); // first, so the brain does not read the no as a refusal
+    assert_eq!(brain.expect("confirm.reply")["approved"], false);
+    // Another question on its way is not shown.
+    c.set_confirm_asker(Box::new(|_| panic!("held")));
+    brain.say("confirm.request", ask);
+    c.pump(T).unwrap();
+    assert_eq!(brain.expect("confirm.reply")["approved"], false);
+    // The task ended meanwhile: nothing is held any more.
+    label(&mut c, &mut brain, "Listening");
+    assert_eq!(c.held(), None);
 }

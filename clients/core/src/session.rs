@@ -40,6 +40,9 @@ pub struct ClientConfig {
     /// This client runs `open` (Start menu apps, links after the person
     /// agrees) in Drive: session.create says so (capability `open`).
     pub open: bool,
+    /// The user's input holds the running task instead of ending it, and
+    /// `resume` or the next request goes on (capability `steer`).
+    pub steer: bool,
 }
 
 impl ClientConfig {
@@ -53,6 +56,7 @@ impl ClientConfig {
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
             open: false,
+            steer: false,
         }
     }
 }
@@ -91,11 +95,28 @@ fn another_freefall(error: String) -> String {
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// Asks the person to approve one action (`ConfirmPolicy::Ask`); blocks until
 /// they answer or the countdown runs out, and returns whether they approved.
-pub type ConfirmAsker = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+/// None: they want to say something first (`steer`), so the task is held.
+pub type ConfirmAsker = Box<dyn FnMut(&ConfirmRequest) -> Option<bool>>;
 /// Sees each command just before it runs, with the global point (physical
 /// pixels) where its pointer goes, if it has one, and its frame's mapping, so
 /// a UI can show where it acts or draw what Guide mode points at.
 pub type CommandObserver = Box<dyn FnMut(&WireCommand, Option<[f64; 2]>, Option<Mapping>)>;
+
+/// A task the user holds (`steer`). The brain's labels are the authority:
+/// "On hold" confirms it and the "Thinking" after it ends it.
+#[derive(Debug, Clone, Copy)]
+struct Hold {
+    confirmed: bool,
+    /// Asked to go on: input from now on is a new takeover.
+    resuming: bool,
+    /// Only mouse moves so far: it goes on by itself once the mouse rests.
+    moves_only: bool,
+    last_input: Instant,
+}
+
+/// The mouse rests this long before a task held by its movement goes on.
+const REST: Duration = Duration::from_secs(2);
+const TAKEN_BACK: &str = "bad_command: interrupted by the user";
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -154,6 +175,7 @@ pub struct Client<T: Transport> {
     stopped: bool,
     /// What the user did to take over, until `take_takeover` reads it.
     takeover: Option<UserEventKind>,
+    hold: Option<Hold>,
     /// The OS user-input monitor (low-level hooks on Windows), polled between
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
@@ -194,6 +216,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             takeover: None,
+            hold: None,
             monitor: None,
             asker: None,
             observer: None,
@@ -246,6 +269,9 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.open {
             capabilities.push(CAP_OPEN.to_string());
+        }
+        if self.cfg.steer {
+            capabilities.push(CAP_STEER.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -317,8 +343,77 @@ impl<T: Transport> Client<T> {
         Err(format!("{NOT_OURS} (no session.created from the brain)"))
     }
 
+    /// A new task, or with `steer` a correction of the running one, which
+    /// then goes on.
     pub fn send_text(&mut self, text: &str) -> Result<(), String> {
+        self.going_on();
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+    }
+
+    /// The user's standing instructions for every task of this session.
+    pub fn set_instructions(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::INSTRUCTIONS_SET, &json!({ "text": text }))
+    }
+
+    /// Is the running task held, and does only mouse movement hold it?
+    pub fn held(&self) -> Option<bool> {
+        self.hold.map(|h| h.moves_only)
+    }
+
+    /// Hold the running task (`steer`): nothing more runs until `resume` or
+    /// the next request. The brain ignores it when no task runs.
+    pub fn pause(&mut self, moves_only: bool) -> Result<(), String> {
+        match self.hold.as_mut() {
+            Some(h) => {
+                h.moves_only &= moves_only;
+                h.last_input = Instant::now();
+                if !std::mem::take(&mut h.resuming) {
+                    return Ok(());
+                }
+                h.confirmed = false; // the "Thinking" of that resume may still come
+            }
+            None => {
+                self.hold = Some(Hold {
+                    confirmed: false,
+                    resuming: false,
+                    moves_only,
+                    last_input: Instant::now(),
+                });
+            }
+        }
+        self.take_back(NackScope::UserInput)
+    }
+
+    pub fn resume(&mut self) -> Result<(), String> {
+        if self.hold.is_none() {
+            return Ok(());
+        }
+        self.poll_user()?; // the click on Resume itself is not a new takeover
+        self.going_on();
+        self.send(ev::TASK_RESUME, &json!({}))
+    }
+
+    /// Goes on once the mouse that alone held the task has rested.
+    pub fn resume_when_still(&mut self) -> Result<(), String> {
+        match self.hold {
+            Some(h) if h.confirmed && h.moves_only && !h.resuming && h.last_input.elapsed() >= REST => self.resume(),
+            _ => Ok(()),
+        }
+    }
+
+    fn going_on(&mut self) {
+        if let Some(h) = self.hold.as_mut() {
+            h.resuming = true;
+        }
+    }
+
+    /// Ask the person; None from them holds the task and counts as no.
+    fn ask(&mut self, r: &ConfirmRequest) -> Result<bool, String> {
+        let answer = self.asker.as_mut().map_or(Some(false), |ask| ask(r));
+        if answer.is_none() {
+            self.pause(false)?;
+        }
+        Ok(answer.unwrap_or(false))
     }
 
     /// Capture and send one frame if the scope allows it, then the target's
@@ -449,6 +544,12 @@ impl<T: Transport> Client<T> {
                     self.queue.clear();
                     self.wake = None;
                     self.release_input();
+                    self.hold = None;
+                }
+                match (l.label.as_str(), self.hold.as_mut()) {
+                    (LABEL_ON_HOLD, Some(h)) => h.confirmed = true,
+                    ("Thinking", Some(h)) if h.confirmed => self.hold = None,
+                    _ => {}
                 }
                 self.labels.push(l.label.clone());
             }
@@ -460,10 +561,11 @@ impl<T: Transport> Client<T> {
             }
             BrainEvent::ConfirmRequest(r) => {
                 let mut approved = !self.stopped
-                    && match (self.cfg.confirm, self.asker.as_mut()) {
-                        (ConfirmPolicy::Approve, _) => true,
-                        (ConfirmPolicy::Ask, Some(ask)) => ask(r),
-                        _ => false,
+                    && self.hold.is_none()
+                    && match self.cfg.confirm {
+                        ConfirmPolicy::Approve => true,
+                        ConfirmPolicy::Ask => self.ask(r)?,
+                        ConfirmPolicy::Deny => false,
                     };
                 // Esc twice or a takeover while the person was deciding: no.
                 if approved && (self.poll_user()? != Decision::Ignore || self.stopped) {
@@ -530,12 +632,20 @@ impl<T: Transport> Client<T> {
                     observe(&c, point, mapping);
                 }
             }
-            let result = self.execute(&c);
+            let result = if self.hold.is_some() {
+                self.taken_back(c.cmd_id.clone()) // sent before the brain knew
+            } else {
+                self.execute(&c)
+            };
+            let interrupted = result.error.as_ref().is_some_and(|e| e.starts_with("interrupted"));
             // A stop while it ran (Esc twice during a question) already
             // answered for it and emptied the queue: answer once.
             if self.queue.front().is_some_and(|f| f.cmd_id == c.cmd_id) {
                 self.finished.push(result);
                 self.queue.pop_front();
+            }
+            if interrupted && self.cfg.steer {
+                self.pause(false)?; // the user typed or clicked into a line being typed
             }
         }
         self.send_results()
@@ -767,9 +877,9 @@ impl<T: Transport> Client<T> {
             };
             // What the person did before the question still counts as usual.
             if self.poll_user()? != Decision::Ignore || self.stopped {
-                return Err("bad_command: interrupted by the user".into());
+                return Err(TAKEN_BACK.into());
             }
-            let mut yes = self.cfg.confirm == ConfirmPolicy::Ask && self.asker.as_mut().is_some_and(|a| a(&ask));
+            let mut yes = self.cfg.confirm == ConfirmPolicy::Ask && self.ask(&ask)?;
             // Moving to Now and clicking it are the answer, not a takeover;
             // An Esc while the question was up still interrupts.
             if self.escape_since()? {
@@ -855,13 +965,6 @@ impl<T: Transport> Client<T> {
         Ok(json!({ "via": via, "element": read_back }))
     }
 
-    /// Feed one user input event from the OS monitor. Esc twice stops the
-    /// session for good; other user input NACKs what is in flight.
-    ///
-    /// Takeover follows the macOS client: it applies while commands are in
-    /// flight or the agent holds a key or button, and not in background or
-    /// guide mode (the user keeps working elsewhere there). Esc twice applies
-    /// in every mode. Both let go of whatever the agent holds.
     /// After a question the person answered with the pointer or keys: the
     /// clicks and moves were the answer; an Esc counts as usual (interrupt,
     /// or stop everything when it is the second).
@@ -875,12 +978,33 @@ impl<T: Transport> Client<T> {
         Ok(self.stopped)
     }
 
+    /// Feed one user input event from the OS monitor. Esc twice stops the
+    /// session for good; other user input NACKs what is in flight, and with
+    /// `steer` the task is held instead of ended.
+    ///
+    /// Takeover follows the macOS client: it applies while commands are in
+    /// flight or the agent holds a key or button, and not in background or
+    /// guide mode (the user keeps working elsewhere there). Esc twice applies
+    /// in every mode. Both let go of whatever the agent holds.
     pub fn on_user_event(&mut self, e: UserEvent) -> Result<Decision, String> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
         let scope = match d {
-            Decision::Ignore => return Ok(d),
+            Decision::Ignore => {
+                if let Some(h) = self.hold.as_mut()
+                    && e.tag != safety::EVENT_TAG
+                    && !matches!(e.kind, UserEventKind::KeyUp | UserEventKind::MouseUp)
+                {
+                    h.moves_only &= e.kind == UserEventKind::MouseMove;
+                    h.last_input = Instant::now();
+                }
+                return Ok(d);
+            }
+            Decision::Interrupt if self.cfg.steer => {
+                self.pause(e.kind == UserEventKind::MouseMove)?;
+                return Ok(d);
+            }
             Decision::Interrupt => {
                 self.takeover = Some(e.kind);
                 NackScope::UserInput
@@ -890,25 +1014,36 @@ impl<T: Transport> Client<T> {
                 NackScope::Escape
             }
         };
+        self.take_back(scope)?;
+        Ok(d)
+    }
+
+    fn taken_back(&self, cmd_id: String) -> CommandResult {
+        CommandResult {
+            cmd_id,
+            ok: false,
+            at: self.now(),
+            error: Some(TAKEN_BACK.into()),
+            observed: None,
+        }
+    }
+
+    /// Let go of everything and NACK every command not finished yet.
+    fn take_back(&mut self, scope: NackScope) -> Result<(), String> {
         let released = self.release_input();
         self.wake = None;
         let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
-        let at = self.now();
-        self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
-            cmd_id: id.clone(),
-            ok: false,
-            at,
-            error: Some("bad_command: interrupted by the user".into()),
-            observed: None,
-        }));
+        for id in &cmd_ids {
+            let r = self.taken_back(id.clone());
+            self.finished.push(r);
+        }
         let nack = InputNack {
             scope,
             cmd_ids,
             released,
         };
         self.send(ev::INPUT_NACK, &nack)?;
-        self.send_results()?;
-        Ok(d)
+        self.send_results()
     }
 
     /// `client.state` with the pointer and held keys. `frontmost` is the

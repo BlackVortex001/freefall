@@ -282,6 +282,27 @@ impl<'a> TypingWatch<'a> {
     }
 }
 
+/// Milliseconds between two points of a pointer glide.
+pub const GLIDE_STEP_MS: u64 = 10;
+
+/// The points the pointer passes on its way to `to`, slower at both ends;
+/// empty when it is there already. `ms`: the time to cross a screen.
+pub fn glide_path(from: (f64, f64), to: (f64, f64), ms: u64) -> Vec<(f64, f64)> {
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+    let far = (f64::hypot(dx, dy) / 1000.0).min(1.0);
+    if far < 0.002 {
+        return Vec::new();
+    }
+    let steps = ((ms as f64 * (0.3 + 0.7 * far)) / GLIDE_STEP_MS as f64).ceil() as u64;
+    (1..steps)
+        .map(|i| {
+            let t = i as f64 / steps as f64;
+            let eased = t * t * (3.0 - 2.0 * t);
+            (from.0 + dx * eased, from.1 + dy * eased)
+        })
+        .collect()
+}
+
 /// One SendInput INPUT record, before it becomes the Win32 struct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Record {
@@ -1446,5 +1467,15 @@ mod tests {
                 unit(b'c', KEYEVENTF_KEYUP),
             ]
         );
+    }
+
+    #[test]
+    fn a_glide_stays_on_the_way_and_a_short_one_is_quicker() {
+        let path = glide_path((0.0, 0.0), (1000.0, 500.0), 300);
+        assert!((25..=30).contains(&path.len()), "{}", path.len());
+        assert!(path.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(path.iter().all(|p| p.0 < 1000.0 && (p.1 * 2.0 - p.0).abs() < 1e-6));
+        assert!(glide_path((0.0, 0.0), (50.0, 0.0), 300).len() < 12);
+        assert!(glide_path((7.0, 7.0), (7.0, 8.0), 300).is_empty());
     }
 }

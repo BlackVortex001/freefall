@@ -16,6 +16,7 @@ use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
 use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateBitmap, CreateDIBSection, CreatePen, CreateRoundRectRgn,
     CreateSolidBrush, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_EDITCONTROL, DT_SINGLELINE, DT_VCENTER,
@@ -39,7 +40,7 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Controls::RichEdit::{
     CFE_BOLD, CFM_BOLD, CFM_COLOR, CHARFORMATW, EM_EXLIMITTEXT, EM_SETCHARFORMAT, SCF_SELECTION,
 };
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_LIMITTEXT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, VK_CONTROL, VK_SPACE,
@@ -82,6 +83,9 @@ const ID_SETTINGS: i32 = 115;
 const ID_BACK: i32 = 116;
 const ID_KEY_STATE: i32 = 117;
 const ID_VOICE: i32 = 118;
+const ID_LANGUAGE: i32 = 130;
+const ID_POINTER: i32 = 131;
+const ID_INSTRUCTIONS: i32 = 132;
 /// The mode buttons, in the order of MODES.
 const ID_MODES: i32 = 120;
 const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
@@ -89,6 +93,9 @@ const ID_NOW: i32 = 201;
 const ID_CANCEL: i32 = 202;
 const ID_TALK_SEND: i32 = 203;
 const ID_ALLOW_TASK: i32 = 204;
+const ID_CORRECT: i32 = 205;
+const ID_RESUME: i32 = 206;
+const ID_PILL_FIELD: i32 = 207;
 const ID_QUIT: usize = 301;
 const ID_OPEN: usize = 302;
 const TIMER_TALK: usize = 1;
@@ -121,7 +128,7 @@ struct Ui {
     /// Text to speak, or None to stop speaking.
     voice: Sender<Option<String>>,
     post: Arc<dyn Fn(ToUi) + Send + Sync>,
-    pending: Option<(Sender<bool>, Instant, String)>,
+    pending: Option<(Sender<Option<bool>>, Instant, String)>,
     /// Questions already answered for the rest of the task (Allow for this
     /// task), each with the window that was in front.
     allowed: Vec<(String, (isize, String))>,
@@ -137,6 +144,8 @@ struct PillParts {
     phase: Phase,
     main: RECT,
     hint: RECT,
+    /// The box behind the correction field (empty: none).
+    field: RECT,
     tick: u32,
 }
 
@@ -161,10 +170,15 @@ fn settings_path() -> Option<PathBuf> {
 }
 
 fn load_settings() -> Settings {
-    settings_path()
+    let mut s = settings_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .map(|t| Settings::parse(&t))
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if s.language.is_empty() {
+        // SAFETY: a plain read.
+        s.language = app::language_of(unsafe { GetUserDefaultUILanguage() }).into();
+    }
+    s
 }
 
 fn save_settings(s: &Settings) {
@@ -241,6 +255,7 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured
             }
             if speech {
                 cmd.arg("--stt").arg(app::SPEECH_MODEL);
+                cmd.arg("--stt-language").arg(&settings.language);
             }
             cmd.creation_flags(CREATE_NO_WINDOW);
         },
@@ -285,9 +300,24 @@ fn resolve_target(s: &Settings, front: Option<isize>) -> Result<Option<(TargetBi
     }
 }
 
+/// Let the mouse through the pill (`on`), or not. Input Freefall sends must
+/// reach the app under it, so the worker does this around each command; the
+/// rest of the time the person can click its buttons.
+fn pill_through(pill: isize, on: bool) {
+    let h = HWND(pill as *mut _);
+    let through = WS_EX_TRANSPARENT.0 as i32;
+    // SAFETY: a style of our own window; one that is gone is refused.
+    unsafe {
+        let ex = GetWindowLongW(h, GWL_EXSTYLE);
+        if ex != 0 && (ex & through != 0) != on {
+            SetWindowLongW(h, GWL_EXSTYLE, ex ^ through);
+        }
+    }
+}
+
 /// Owns the session: connects on the first ask, runs tasks, sends frames
 /// while a task runs, and forwards what the window shows.
-fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut settings: Settings) {
+fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut settings: Settings, pill: isize) {
     if let Err(e) = win::init() {
         return ui(ToUi::Line(e));
     }
@@ -302,6 +332,9 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     let mut brain: Option<brain::Ensured> = None;
     let mut client: Option<Client<WsTransport>> = None;
     let mut active = false;
+    // The brain is at work on it (it can be held), and what the window knows of that.
+    let mut planning = false;
+    let mut told: Option<bool> = None;
     // Why a push to talk could not connect: its other chunks do not retry,
     // and it is said once the keys are let go.
     let mut talk_failed: Option<String> = None;
@@ -329,10 +362,12 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         cfg.mode = settings.mode;
         cfg.drive_consent = settings.drive_allowed && settings.mode == Mode::Drive;
         cfg.confirm = ConfirmPolicy::Ask;
+        cfg.steer = true;
         cfg.open = true; // Start menu apps and links, in Drive (the core checks)
         cfg.owner_token = ensured.owner_token.clone();
         let t = WsTransport::connect(&ensured.url, Duration::from_secs(5))?;
-        let backends = win::backends(target.map(|(b, _)| *b), settings.mode == Mode::Background)?;
+        let mut backends = win::backends(target.map(|(b, _)| *b), settings.mode == Mode::Background)?;
+        backends.input = Box::new(win::input::WinInput::gliding(settings.pointer.ms()));
         if let Some((binding, name)) = target {
             let displays = backends.capture.displays();
             let display = match displays.as_slice() {
@@ -350,6 +385,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         c.set_user_monitor(Box::new(move || m.drain()));
         let ask = ui.clone();
         c.set_confirm_asker(Box::new(move |r| {
+            pill_through(pill, false); // its buttons answer
             let (tx, answer) = mpsc::channel();
             let seconds = app::confirm_wait(r.countdown_s, app::COUNTDOWN_S);
             ask(ToUi::Confirm {
@@ -359,10 +395,11 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             });
             answer
                 .recv_timeout(Duration::from_secs_f64(seconds + 2.0))
-                .unwrap_or(false)
+                .unwrap_or(Some(false))
         }));
         let show = ui.clone();
         c.set_command_observer(Box::new(move |cmd, at, mapping| {
+            pill_through(pill, true);
             match mapping.and_then(|m| app::ink(&cmd.line, &m)) {
                 Some(ink) => show(ToUi::Ink(ink)),
                 // Without the text it types: that can be private.
@@ -373,6 +410,9 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             }
         }));
         let created = c.start(Duration::from_secs(5))?;
+        if !settings.instructions.is_empty() {
+            c.set_instructions(&settings.instructions)?;
+        }
         ui(ToUi::Status(match target {
             Some((_, name)) => format!("Connected to {}; sharing and reading only {name}", created.brain),
             None => format!("Connected to {}; sharing the full screen", created.brain),
@@ -421,12 +461,43 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         match msg {
             Some(ToWorker::Quit) => break,
             Some(ToWorker::Target(h)) => front = h,
+            // A correction stays in the session, and the app, of its task.
+            Some(ToWorker::Task(text)) if active && client.is_some() => {
+                if let Some(c) = client.as_mut()
+                    && let Err(e) = c.send_text(&text)
+                {
+                    ui(ToUi::Line(e));
+                }
+            }
+            Some(ToWorker::Pause) => {
+                if let Some(c) = client.as_mut() {
+                    // Before the brain is at work there is nothing to hold yet.
+                    if active
+                        && (planning || c.held().is_some())
+                        && let Err(e) = c.pause(false)
+                    {
+                        ui(ToUi::Line(e));
+                    }
+                    told = c.held();
+                    ui(ToUi::Held(told));
+                }
+            }
+            Some(ToWorker::Resume) => {
+                if let Some(c) = client.as_mut()
+                    && let Err(e) = c.resume()
+                {
+                    ui(ToUi::Line(e));
+                }
+            }
             Some(ToWorker::Task(text)) => {
                 if let Some(e) = start(&mut client, &mut brain, &mut bound) {
                     failed(e);
                 } else if let Some(c) = client.as_mut() {
                     match c.capture_once().and_then(|_| c.send_text(&text)) {
-                        Ok(()) => (active, last_frame, began) = (true, Instant::now(), Instant::now()),
+                        Ok(()) => {
+                            (active, planning) = (true, false);
+                            (last_frame, began) = (Instant::now(), Instant::now());
+                        }
                         Err(e) => {
                             failed(e);
                             client = None;
@@ -448,7 +519,11 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 match (talk_failed.take(), client.as_mut()) {
                     (Some(e), _) => failed(e),
                     (None, Some(c)) => match c.capture_once().and_then(|_| c.end_audio(pointer)) {
-                        Ok(()) => (active, last_frame, began) = (true, Instant::now(), Instant::now()),
+                        Ok(()) if active => {} // it corrects the running task
+                        Ok(()) => {
+                            (active, planning) = (true, false);
+                            (last_frame, began) = (Instant::now(), Instant::now());
+                        }
                         Err(e) => failed(e),
                     },
                     // Let go before the microphone gave anything.
@@ -469,7 +544,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 client = None;
             }
             Some(ToWorker::Reconfigure(s)) => {
-                let restart = s.model != settings.model;
+                let restart = s.model != settings.model || s.language != settings.language;
                 settings = s;
                 client = None;
                 if restart {
@@ -478,9 +553,17 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             }
             None => {}
         }
-        let Some(c) = client.as_mut() else { continue };
-        let step = c.poll_user().and_then(|_| c.pump(Duration::from_millis(50)));
+        let Some(c) = client.as_mut() else {
+            told = None;
+            continue;
+        };
+        let step = c
+            .poll_user()
+            .and_then(|_| c.resume_when_still())
+            .and_then(|_| c.pump(Duration::from_millis(50)));
+        pill_through(pill, false);
         if c.stopped() {
+            ui(ToUi::Held(None));
             ui(ToUi::Halted("Stopped: Esc pressed twice".into()));
             client = None;
             active = false;
@@ -488,15 +571,12 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         }
         match step {
             Ok(Some(event)) => {
-                let why = match &event {
-                    BrainEvent::TaskUpdated(t) if t.state == "stopped" => c.take_takeover(),
-                    BrainEvent::TaskUpdated(t) if t.state == "done" => c.take_takeover().and(None),
-                    _ => None,
-                };
-                if let Some(u) = why
-                    .map(|k| ToUi::Line(app::takeover_line(k)))
-                    .or_else(|| app::describe(&event))
+                if let BrainEvent::Label(l) = &event
+                    && matches!(l.label.as_str(), "Thinking" | "Working")
                 {
+                    planning = true;
+                }
+                if let Some(u) = app::describe(&event) {
                     ui(app::timed(u, began.elapsed()));
                 }
                 if app::task_ended(&event) {
@@ -511,6 +591,12 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 active = false;
                 continue;
             }
+        }
+        if let Some(c) = client.as_ref()
+            && c.held() != told
+        {
+            told = c.held();
+            ui(ToUi::Held(told));
         }
         if active && last_frame.elapsed() >= FRAME_GAP {
             if let Some(c) = client.as_mut()
@@ -636,11 +722,13 @@ extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i
 /// Record until the talk keys are let go, or, started with the Talk button
 /// (`click`), until a button ends it.
 fn talk_start(ui: &mut Ui, click: bool) {
-    // A question on screen is answered first.
-    if ui.talking.is_some() || ui.pending.is_some() {
+    if ui.talking.is_some() {
         return;
     }
     note_front(ui);
+    if ui.pill.busy() {
+        hold(ui); // at once: what they say corrects the task
+    }
     if ui.settings.needs_disclosure(read_key("OPENAI_API_KEY").is_some()) {
         // Nothing is recorded before the person accepts; they press the keys again.
         if disclosed(ui) {
@@ -715,11 +803,66 @@ fn talk_end(ui: &mut Ui) {
 
 const NO_WORKER: &str = "Freefall cannot run anything: restart it (Quit is in the icon's menu).";
 
-/// A task starts. In Drive the window gets out of the way: it is on top, the
-/// model does not see it, and a click meant for the app under it would land
-/// on it. The pill takes over.
+/// Hold the running task. A question on screen is withdrawn: the brain asks
+/// again if it still matters.
+fn hold(ui: &mut Ui) {
+    answer(ui, None);
+    let _ = ui.worker.send(ToWorker::Pause);
+}
+
+/// The pill's Correct button: hold the task and type what to change.
+fn correct(ui: &mut Ui) {
+    hold(ui);
+    ui.pill.on(&ToUi::Held(Some(false)));
+    show_pill(ui);
+    focus_field(ui.pill_window);
+}
+
+/// The pill never takes the keyboard by itself, so its field asks for it.
+fn focus_field(pill: HWND) {
+    // SAFETY: our own window and control.
+    unsafe {
+        let _ = SetForegroundWindow(pill);
+        let _ = SetFocus(Some(item(pill, ID_PILL_FIELD)));
+    }
+}
+
+/// Resume, or Enter in the pill's field: go on, with the correction if one is typed.
+fn resume(ui: &mut Ui) {
+    let text = get_text(ui.pill_window, ID_PILL_FIELD).trim().to_string();
+    // The keyboard goes back to the app the task works in.
+    // SAFETY: plain calls; a window that is gone is refused.
+    unsafe {
+        if GetForegroundWindow() == ui.pill_window
+            && let Some(front) = ui.front
+        {
+            let _ = SetForegroundWindow(HWND(front as *mut _));
+        }
+    }
+    if text.is_empty() {
+        let _ = ui.worker.send(ToWorker::Resume);
+    } else {
+        ask(ui, text);
+    }
+}
+
+/// Send a task, or a correction of the running one.
+fn ask(ui: &mut Ui, text: String) {
+    append_history(ui.main, &format!("> {text}"));
+    draw_ink(ui, app::Ink::Clear);
+    begin(ui, &text, "Starting");
+    let _ = ui.worker.send(ToWorker::Target(ui.front));
+    if ui.worker.send(ToWorker::Task(text)).is_err() {
+        on_worker(ui, ToUi::Halted(NO_WORKER.into()));
+    }
+}
+
+/// A task starts, or goes on corrected. In Drive the window gets out of the
+/// way: it is on top, the model does not see it, and a click meant for the app
+/// under it would land on it. The pill takes over.
 fn begin(ui: &mut Ui, task: &str, step: &str) {
     ui.allowed.clear();
+    set_text(ui.pill_window, ID_PILL_FIELD, "");
     ui.pill.work(task, step);
     set_text(ui.main, ID_STATUS, step);
     if ui.settings.mode == Mode::Drive {
@@ -854,8 +997,8 @@ const SS_ENDELLIPSIS: u32 = 0x4000;
 
 /// The boxes drawn behind the controls of each page, `[x, y, w, h]` at 96 DPI.
 const HOME_CARDS: [[i32; 4]; 2] = [[14, 78, 372, 362], [14, 452, 228, 34]];
-const SETTINGS_CARDS: [[i32; 4]; 2] = [[14, 50, 372, 196], [14, 256, 372, 160]];
-const FIELDS: [[i32; 4]; 2] = [[26, 154, 348, 30], [26, 288, 348, 30]];
+const SETTINGS_CARDS: [[i32; 4]; 3] = [[14, 50, 372, 150], [14, 208, 372, 132], [14, 348, 372, 198]];
+const FIELDS: [[i32; 4]; 3] = [[26, 142, 348, 30], [26, 234, 348, 30], [26, 446, 348, 72]];
 const MODE_TRAY: [i32; 4] = [14, 10, 372, 36];
 const MAIN_SIZE: [i32; 2] = [400, 556];
 
@@ -924,7 +1067,8 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     let mut page = vec![
         button("Back", BS_OWNERDRAW, [14, 12, 64, 28], ID_BACK),
         label("Settings", [90, 18, 200, 18], 0),
-        label("Model", [26, 60, 348, 18], 0),
+        button("Save", BS_OWNERDRAW, [306, 12, 80, 28], ID_SAVE),
+        label("Model", [26, 56, 348, 18], 0),
     ];
     // An editable list: the usual models, and any other typed in.
     let models = control(
@@ -933,47 +1077,79 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
         "",
         (CBS_DROPDOWN | CBS_AUTOHSCROLL) as u32 | WS_TABSTOP.0 | WS_VSCROLL.0,
         Default::default(),
-        [26, 80, 348, 200],
+        [26, 74, 348, 200],
         ID_MODEL,
     );
     page.push(models);
     page.extend([
         label(
             "Pick one, or type any vendor:model (fake:demo needs no key).",
-            [26, 108, 348, 18],
+            [26, 102, 348, 18],
             ID_HINT,
         ),
-        label("", [26, 134, 348, 18], ID_KEY_STATE),
-        edit(ES_PASSWORD, [36, 161, 328, 18], ID_KEY),
+        label("", [26, 122, 348, 18], ID_KEY_STATE),
+        edit(ES_PASSWORD, [36, 149, 328, 18], ID_KEY),
         label(
             "Kept in Windows Credential Manager, given only to the brain.",
-            [26, 190, 348, 18],
+            [26, 176, 348, 18],
             ID_HINT,
         ),
-        label("", [26, 216, 348, 18], ID_VOICE),
-        label("Private mode: share and read only this app", [26, 266, 348, 18], 0),
-        edit(0, [36, 295, 328, 18], ID_PRIVATE),
+        label("Private mode: share and read only this app", [26, 214, 348, 18], 0),
+        edit(0, [36, 241, 328, 18], ID_PRIVATE),
         label(
             "For example notepad. Empty: Freefall sees the whole screen.",
-            [26, 324, 348, 18],
+            [26, 267, 348, 18],
             ID_HINT,
         ),
         button(
             "Allow Drive mode (real mouse and keyboard)",
             BS_AUTOCHECKBOX,
-            [26, 354, 348, 22],
+            [26, 288, 348, 22],
             ID_DRIVE,
         ),
         button(
             "Speak replies (Windows voice, on this computer)",
             BS_AUTOCHECKBOX,
-            [26, 382, 348, 22],
+            [26, 312, 348, 22],
             ID_SPEAK,
         ),
-        button("Save", BS_OWNERDRAW, [306, 508, 80, 34], ID_SAVE),
     ]);
+    let list = |r, id| {
+        let style = CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0;
+        control(h, w!("COMBOBOX"), "", style, Default::default(), r, id)
+    };
+    page.push(label("Language you speak", [26, 354, 168, 18], 0));
+    let languages = list([26, 372, 168, 200], ID_LANGUAGE);
+    page.push(languages);
+    page.push(label("Pointer speed in Drive", [206, 354, 168, 18], 0));
+    let speeds = list([206, 372, 168, 200], ID_POINTER);
+    page.push(speeds);
+    page.push(label("", [26, 401, 348, 18], ID_VOICE));
+    page.push(label("Your instructions, for every task", [26, 426, 348, 18], 0));
+    let instructions = control(
+        h,
+        w!("EDIT"),
+        "",
+        (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
+        Default::default(),
+        [34, 452, 332, 60],
+        ID_INSTRUCTIONS,
+    );
+    page.push(instructions);
+    page.push(label(
+        "Sent to the model's company. Freefall still asks before it acts.",
+        [26, 522, 348, 18],
+        ID_HINT,
+    ));
+    let add = |list: HWND, name: &str| {
+        // SAFETY: a list of ours; the string is copied.
+        unsafe { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(wide(name).as_ptr() as isize))) };
+    };
+    app::LANGUAGES.iter().for_each(|l| add(languages, l.1));
+    app::POINTER_SPEEDS.iter().for_each(|p| add(speeds, p.1));
     // SAFETY: controls of ours; the strings are copied.
     unsafe {
+        SendMessageW(instructions, EM_LIMITTEXT, Some(WPARAM(app::MAX_INSTRUCTIONS)), None);
         SendMessageW(history, EM_EXLIMITTEXT, None, Some(LPARAM(1 << 24)));
         SendMessageW(
             ask,
@@ -1017,6 +1193,13 @@ fn show_page(ui: &mut Ui, settings: bool) {
             // SAFETY: a check box of ours.
             unsafe { SendMessageW(item(ui.main, id), BM_SETCHECK, Some(WPARAM(on as usize)), None) };
         }
+        let language = app::LANGUAGES.iter().position(|l| l.0 == s.language);
+        let speed = app::POINTER_SPEEDS.iter().position(|p| p.0 == s.pointer);
+        for (id, at) in [(ID_LANGUAGE, language), (ID_POINTER, speed)] {
+            // SAFETY: a list of ours.
+            unsafe { SendMessageW(item(ui.main, id), CB_SETCURSEL, Some(WPARAM(at.unwrap_or(0))), None) };
+        }
+        set_text(ui.main, ID_INSTRUCTIONS, &s.instructions.replace('\n', "\r\n"));
         show_key_state(ui.main, &s.model);
         set_text(
             ui.main,
@@ -1069,7 +1252,7 @@ fn refresh_home(ui: &Ui) {
     }
     set_text(ui.main, ID_HINT, app::mode_name(s.mode).1);
     set_text(ui.main, ID_FOOT, &format!("{} · Esc twice stops", s.model));
-    let busy = matches!(ui.pill.phase, Phase::Working | Phase::Confirm);
+    let busy = ui.pill.busy();
     if !on_settings(ui.main) {
         // SAFETY: our own buttons.
         unsafe {
@@ -1087,7 +1270,7 @@ fn save_from_window(ui: &mut Ui) {
     if drive && !ui.settings.drive_allowed {
         drive = message_box(
             ui.main,
-            "Drive mode uses your real mouse and keyboard, like a person. Touching the mouse or keyboard takes over, and Esc twice stops everything. Allow it?",
+            "Drive mode uses your real mouse and keyboard, like a person. Touching the mouse or keyboard pauses it, and Esc twice stops everything. Allow it?",
             MB_YESNO | MB_ICONWARNING,
         ) == IDYES;
         if !drive {
@@ -1121,6 +1304,15 @@ fn save_from_window(ui: &mut Ui) {
     if !s.speak {
         let _ = ui.voice.send(None);
     }
+    // SAFETY: a list of ours; no choice is -1, which is no index.
+    let chosen = |id| unsafe { SendMessageW(item(ui.main, id), CB_GETCURSEL, None, None) }.0 as usize;
+    if let Some(l) = app::LANGUAGES.get(chosen(ID_LANGUAGE)) {
+        s.language = l.0.into();
+    }
+    if let Some(p) = app::POINTER_SPEEDS.get(chosen(ID_POINTER)) {
+        s.pointer = p.0;
+    }
+    s.instructions = get_text(ui.main, ID_INSTRUCTIONS).replace('\r', "").trim().into();
     if !drive && s.mode == Mode::Drive {
         s.mode = Mode::DryRun;
     }
@@ -1154,8 +1346,8 @@ fn disclosed(ui: &mut Ui) -> bool {
 
 fn on_command(ui: &mut Ui, id: i32, code: u32) {
     match id {
-        // Enter reaches here from the settings page too; a question is answered first.
-        ID_SEND if on_settings(ui.main) || ui.pending.is_some() || ui.talking.is_some() => {}
+        // Enter reaches here from the settings page too.
+        ID_SEND if on_settings(ui.main) || ui.talking.is_some() => {}
         ID_SEND => {
             let text = get_text(ui.main, ID_ASK).trim().to_string();
             if text.is_empty() {
@@ -1165,13 +1357,10 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
                 return;
             }
             set_text(ui.main, ID_ASK, "");
-            append_history(ui.main, &format!("> {text}"));
-            draw_ink(ui, app::Ink::Clear);
-            begin(ui, &text, "Starting");
-            let _ = ui.worker.send(ToWorker::Target(ui.front));
-            if ui.worker.send(ToWorker::Task(text)).is_err() {
-                on_worker(ui, ToUi::Halted(NO_WORKER.into()));
+            if ui.pill.busy() {
+                hold(ui);
             }
+            ask(ui, text);
         }
         ID_TALK | ID_TALK_SEND if code == BN_CLICKED => {
             if ui.talking.is_some() {
@@ -1218,10 +1407,15 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
 }
 
 fn answer_confirm(ui: &mut Ui, approved: bool) {
+    answer(ui, Some(approved));
+}
+
+/// None: they correct the task instead.
+fn answer(ui: &mut Ui, approved: Option<bool>) {
     let Some((reply, until, _)) = ui.pending.take() else {
         return;
     };
-    let _ = reply.send(approved && Instant::now() < until); // a late Now is no
+    let _ = reply.send(approved.map(|yes| yes && Instant::now() < until)); // a late Now is no
     // SAFETY: our own timer.
     unsafe {
         let _ = KillTimer(Some(ui.main), TIMER_COUNTDOWN);
@@ -1255,14 +1449,14 @@ fn may_allow(ui: &Ui, summary: &str) -> bool {
     ui.settings.mode == Mode::Drive && app::may_allow_for_task(summary)
 }
 
-fn show_confirm(ui: &mut Ui, summary: String, seconds: f64, reply: Sender<bool>) {
+fn show_confirm(ui: &mut Ui, summary: String, seconds: f64, reply: Sender<Option<bool>>) {
     if let Some((old, _, _)) = ui.pending.take() {
-        let _ = old.send(false);
+        let _ = old.send(Some(false));
     }
     if may_allow(ui, &summary) {
         let here = place();
         if ui.allowed.iter().any(|(s, at)| *s == summary && *at == here) {
-            let _ = reply.send(true);
+            let _ = reply.send(Some(true));
             return;
         }
     }
@@ -1313,11 +1507,11 @@ const WRAP: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_WORDBREAK.0 | DT_EDITCONTROL.
 
 /// Show the pill as its state says, or hide it: at the bottom of the screen,
 /// as wide as its text. While the window shows the same thing, only for
-/// listening and questions. False: the text does not fit on the screen.
+/// listening, questions and a task on hold. False: the text does not fit on the screen.
 fn show_pill(ui: &mut Ui) -> bool {
     refresh_home(ui);
     let (h, phase) = (ui.pill_window, ui.pill.phase);
-    let urgent = matches!(phase, Phase::Listening { .. } | Phase::Confirm);
+    let urgent = matches!(phase, Phase::Listening { .. } | Phase::Confirm | Phase::Held);
     // SAFETY: our own windows, timers and controls throughout; the region is
     // the window's once set, the device context is released.
     unsafe {
@@ -1339,22 +1533,10 @@ fn show_pill(ui: &mut Ui) -> bool {
             }
             Phase::Confirm => &[(ID_CANCEL, 76), (ID_NOW, 64)],
             Phase::Listening { click: true } => &[(ID_TALK_SEND, 64)],
+            Phase::Held if ui.pill.waits() => &[(ID_STOP, 64), (ID_RESUME, 84)],
+            Phase::Working | Phase::Held => &[(ID_CORRECT, 80)],
             _ => &[],
         };
-        // Input Freefall sends must reach the app under the pill, so while it
-        // works the pill lets everything through (Esc twice stops).
-        let ex = GetWindowLongW(h, GWL_EXSTYLE);
-        let through = WS_EX_TRANSPARENT.0 as i32;
-        SetWindowLongW(
-            h,
-            GWL_EXSTYLE,
-            if phase == Phase::Working {
-                ex | through
-            } else {
-                ex & !through
-            },
-        );
-
         let dpi = GetDpiForWindow(h);
         let px = |v| scale(v, dpi);
         let area = work_area();
@@ -1377,6 +1559,10 @@ fn show_pill(ui: &mut Ui) -> bool {
             side += hr.right + px(12);
         }
         side += buttons.iter().map(|(_, w)| px(w + 8)).sum::<i32>();
+        let field_w = if ui.pill.waits() { px(230) } else { 0 };
+        if field_w > 0 {
+            side += field_w + px(8);
+        }
         let mut fits = false;
         let mut mr = RECT::default();
         for width in [px(640).min(area_w), area_w] {
@@ -1416,12 +1602,41 @@ fn show_pill(ui: &mut Ui) -> bool {
                 right: w,
                 bottom: height,
             },
+            field: RECT {
+                left: left + text_w,
+                top: middle(px(36)),
+                right: left + text_w + field_w,
+                bottom: middle(px(36)) + px(36),
+            },
             tick: PILL.with(|p| p.borrow().0.tick),
         };
+        let field = item(h, ID_PILL_FIELD);
+        if field_w > 0 {
+            let r = parts.field;
+            let _ = SetWindowPos(
+                field,
+                None,
+                r.left + px(10),
+                r.top + px(9),
+                field_w - px(20),
+                px(20),
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        } else {
+            let _ = ShowWindow(field, SW_HIDE);
+        }
         PILL.with(|p| *p.borrow_mut() = (parts, main, hint));
 
         let mut x = w - px(8);
-        for id in [ID_NOW, ID_ALLOW_TASK, ID_CANCEL, ID_TALK_SEND] {
+        for id in [
+            ID_NOW,
+            ID_ALLOW_TASK,
+            ID_CANCEL,
+            ID_TALK_SEND,
+            ID_CORRECT,
+            ID_RESUME,
+            ID_STOP,
+        ] {
             let b = item(h, id);
             match buttons.iter().find(|(i, _)| *i == id) {
                 Some((_, bw)) => {
@@ -1553,6 +1768,10 @@ fn pill_mark(dc: HDC, p: &PillParts, r: &RECT, dpi: u32) {
             stroke(&[at(-6, -6), at(6, 6)], look::DARK_RED);
             stroke(&[at(-6, 6), at(6, -6)], look::DARK_RED);
         }
+        Phase::Held => {
+            bar(cx - px(7), px(8), px(5), look::DARK_BLUE);
+            bar(cx + px(2), px(8), px(5), look::DARK_BLUE);
+        }
         Phase::Confirm | Phase::Hidden => bar(cx - px(5), px(5), px(10), look::DARK_BLUE),
     }
 }
@@ -1570,6 +1789,9 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 look::fill(dc, &ps.rcPaint, look::DARK);
                 let dpi = GetDpiForWindow(h);
                 pill_mark(dc, &p, &r, dpi);
+                if p.field.right > p.field.left {
+                    look::card(dc, &p.field, look::CARD, look::CARD, scale(10, dpi));
+                }
                 let (mut mr, mut hr) = (p.main, p.hint);
                 look::text(dc, &main, font(Font::Large, dpi), look::CARD, &mut mr, WRAP);
                 look::text(
@@ -1588,7 +1810,7 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_DRAWITEM => {
             // SAFETY: Windows passes a DRAWITEMSTRUCT for our button.
             let d = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
-            let kind = if matches!(d.CtlID as i32, ID_CANCEL | ID_ALLOW_TASK) {
+            let kind = if matches!(d.CtlID as i32, ID_CANCEL | ID_ALLOW_TASK | ID_CORRECT | ID_STOP) {
                 Kind::Dark
             } else {
                 Kind::Primary
@@ -1597,7 +1819,16 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             LRESULT(1)
         }
         // A click on the pill leaves the app in front where it is.
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // Its field is for typing.
+        WM_MOUSEACTIVATE => {
+            let mut p = POINT::default();
+            // SAFETY: plain queries.
+            let on_field = unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == item(h, ID_PILL_FIELD) };
+            if on_field {
+                focus_field(h);
+            }
+            LRESULT(if on_field { MA_ACTIVATE } else { MA_NOACTIVATE } as isize)
+        }
         WM_COMMAND => {
             let (id, code) = ((wp.0 & 0xFFFF) as i32, (wp.0 >> 16) as u32);
             with_ui(|ui| match id {
@@ -1611,7 +1842,10 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                     answer_confirm(ui, true);
                 }
-                ID_TALK_SEND => on_command(ui, id, code),
+                ID_TALK_SEND | ID_STOP => on_command(ui, id, code),
+                ID_CORRECT => correct(ui),
+                // Enter in the field is ID_SEND.
+                ID_RESUME | ID_SEND if ui.pill.waits() => resume(ui),
                 _ => {}
             });
             LRESULT(0)
@@ -1713,6 +1947,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
             show_point(ui, None, String::new());
         }
         ToUi::Ink(ink) => draw_ink(ui, ink),
+        ToUi::Held(_) => {}
     }
     if news {
         show_pill(ui);
@@ -2203,6 +2438,9 @@ fn create_windows() -> Result<Windows, String> {
         (ID_ALLOW_TASK, "Allow for this task"),
         (ID_NOW, "Now"),
         (ID_TALK_SEND, "Send"),
+        (ID_CORRECT, "Correct"),
+        (ID_STOP, "Stop"),
+        (ID_RESUME, "Resume"),
     ] {
         let style = BS_OWNERDRAW as u32 | WS_TABSTOP.0;
         let b = control(pill, w!("BUTTON"), name, style, Default::default(), [0; 4], id);
@@ -2210,6 +2448,14 @@ fn create_windows() -> Result<Windows, String> {
         unsafe {
             let _ = ShowWindow(b, SW_HIDE);
         }
+    }
+    let style = (ES_AUTOHSCROLL | ES_LEFT) as u32 | WS_TABSTOP.0;
+    let field = control(pill, w!("EDIT"), "", style, Default::default(), [0; 4], ID_PILL_FIELD);
+    // SAFETY: our own control; the string is copied.
+    unsafe {
+        let cue = w!("What should change?").as_ptr() as isize;
+        SendMessageW(field, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue)));
+        let _ = ShowWindow(field, SW_HIDE);
     }
     let overlay = window(
         WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
@@ -2312,6 +2558,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     show_pill(&mut ui);
     shoot("2-home-working", w.main, 0)?;
     ui.pill.hide();
+    ui.settings.instructions = "Answer in French.\nOpen links in Firefox.".into();
     show_page(&mut ui, true);
     shoot("3-settings", w.main, 0)?;
     toggle_main(w.main);
@@ -2325,6 +2572,13 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     ui.pill.work("Open Notepad and type hello", "Thinking");
     show_pill(&mut ui);
     shoot("6-pill-working", w.pill, 12)?;
+    ui.pill.on(&ToUi::Held(Some(false)));
+    show_pill(&mut ui);
+    shoot("6b-pill-held", w.pill, 12)?;
+    ui.pill.on(&ToUi::Held(Some(true)));
+    show_pill(&mut ui);
+    shoot("6c-pill-held-mouse", w.pill, 12)?;
+    ui.pill.on(&ToUi::Held(None));
     for (name, link) in [
         (
             "7-pill-question",
@@ -2459,7 +2713,7 @@ fn run_inner() -> Result<(), String> {
 
     let (to_worker, worker_rx) = mpsc::channel();
     let (to_ui, ui_rx) = mpsc::channel::<ToUi>();
-    let main_raw = main.0 as isize;
+    let (main_raw, pill_raw) = (main.0 as isize, pill.0 as isize);
     let post = move |m: ToUi| {
         if to_ui.send(m).is_ok() {
             // SAFETY: posting to our own window (any thread may post).
@@ -2472,7 +2726,7 @@ fn run_inner() -> Result<(), String> {
     let poster: Arc<dyn Fn(ToUi) + Send + Sync> = Arc::new(post.clone());
     let (voice_tx, voice_rx) = mpsc::channel();
     std::thread::spawn(move || speaker(voice_rx));
-    let worker_thread = std::thread::spawn(move || worker(worker_rx, post, worker_settings));
+    let worker_thread = std::thread::spawn(move || worker(worker_rx, post, worker_settings, pill_raw));
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
             main,
@@ -2539,6 +2793,9 @@ fn run_inner() -> Result<(), String> {
     }
     // SAFETY: the hook set above (a null one is refused harmlessly).
     let _ = unsafe { UnhookWinEvent(foreground) };
+    // The worker must not wait for this thread to change the pill's style.
+    // SAFETY: our own window.
+    let _ = unsafe { DestroyWindow(pill) };
     // Quit was sent on WM_DESTROY: wait for the worker to stop the brain it started.
     let _ = worker_thread.join();
     Ok(())
