@@ -24,6 +24,12 @@ def test_the_windows_prompt_lists_open_only_when_the_app_runs_it():
         )
 
 
+def test_the_windows_prompt_has_spreadsheet_and_video_keys():
+    for platform, has in (("windows", True), ("macos", False), ("linux", False)):
+        prompt = system_prompt(platform=platform)
+        assert ("In a spreadsheet" in prompt and "On YouTube" in prompt) is has
+
+
 def test_open_off_mac_needs_the_capability_and_drive():
     def opens(mode, local=False, caps=("open",), private=False):
         s = SimpleNamespace(local=local, capabilities=set(caps), private_capture=private)

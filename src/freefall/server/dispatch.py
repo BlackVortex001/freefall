@@ -569,7 +569,9 @@ class SessionBrain(Brain):
                 self._recoveries += 1
                 self.feedback.append(f"{cmd.raw} did not run ({error.split(':')[0]}): {hint}")
             else:
-                self.killswitch.trigger("command failed or denied")
+                # Say which command and why, never its text (it may be typed text).
+                why = error or "the safety check said no"
+                self.killswitch.trigger(f"command failed or denied: {cmd.verb} ({why})")
         elif cmd.verb == "note":
             await s.publish_tasks()
         elif cmd.verb in MUTATING:
@@ -608,7 +610,7 @@ class SessionBrain(Brain):
             self._recoveries += 1
             self.feedback.append(why)
         else:
-            self.killswitch.trigger("command failed or denied")
+            self.killswitch.trigger("command failed or denied: type (too long for Windows Drive)")
         return True
 
     async def report(self, timing):

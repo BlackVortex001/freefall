@@ -176,7 +176,7 @@ def test_refusals_in_a_row_are_capped(monkeypatch):
         ("background", "something new"),
     ],
 )
-def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
+def test_everything_else_still_stops_the_task(monkeypatch, capsys, mode, error):
     as_brain_host(monkeypatch, "macos")
     seen = []
     planner(monkeypatch, [["press cmd+l"], ['done "x"']], seen)
@@ -190,6 +190,8 @@ def test_everything_else_still_stops_the_task(monkeypatch, mode, error):
             await until(ws, "task.updated", state="stopped")
 
     asyncio.run(run())
+    # The reason names the command's verb and the refusal, never its text.
+    assert f"command failed or denied: press ({error})" in capsys.readouterr().err
     assert len(seen) == 1
 
 
