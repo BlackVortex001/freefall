@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::protocol::{BrainEvent, Mode};
+use freefall_client_core::protocol::{BrainEvent, Mode, ev};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
@@ -136,6 +136,8 @@ struct Ui {
     talking: Option<Arc<AtomicBool>>,
     /// The microphone of Live voice, while it is on.
     live_mic: Option<Arc<AtomicBool>>,
+    /// Its last recorder: the next one waits until this one has let go.
+    live_recorder: Option<std::thread::JoinHandle<()>>,
     /// Since when Live voice runs, for the daily limit.
     live_since: Option<Instant>,
     /// The last window in front that was not Freefall's.
@@ -199,7 +201,9 @@ fn load_settings() -> Settings {
 fn save_settings(s: &Settings) {
     if let Some(p) = settings_path() {
         let _ = p.parent().map(std::fs::create_dir_all);
-        let _ = std::fs::write(p, s.format());
+        // Whole or not at all: it holds what the person agreed to.
+        let new = p.with_extension("new");
+        let _ = std::fs::write(&new, s.format()).and_then(|_| std::fs::rename(&new, p));
     }
 }
 
@@ -330,6 +334,19 @@ fn pill_through(pill: isize, on: bool) {
     }
 }
 
+/// End Live voice for certain: with its session, so that no late event of it
+/// reaches the next one. A typed task keeps its session (`keep`) as long as
+/// the brain can be told.
+fn end_live(client: &mut Option<Client<WsTransport>>, keep: bool) -> Option<String> {
+    let c = client.as_mut()?;
+    let failed = if keep { c.live_stop().err() } else { None };
+    if !keep || failed.is_some() {
+        c.release_input();
+        *client = None;
+    }
+    failed
+}
+
 /// Owns the session: connects on the first ask, runs tasks, sends frames
 /// while a task runs, and forwards what the window shows.
 fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut settings: Settings, pill: isize) {
@@ -434,6 +451,8 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         }));
         Ok(c)
     };
+    // Live acts or thinks: that is no silence, however long it takes.
+    let mut at_work = false;
     // Live voice, from when it is asked for: the last word or step, dollars
     // so far, and when today's minutes end.
     let mut live: Option<(Instant, f64, Instant)> = None;
@@ -537,14 +556,16 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                         .map_or(Ok(()), |c| c.capture_once().and_then(|_| c.live_start(app::LIVE_MODEL))),
                 };
                 match started {
-                    Ok(()) => live = Some((Instant::now(), 0.0, Instant::now() + left)),
+                    Ok(()) => (live, at_work) = (Some((Instant::now(), 0.0, Instant::now() + left)), false),
                     Err(e) => live_off(Some(e)),
                 }
             }
             Some(ToWorker::Live(None)) => {
-                // The brain's live.state off says so too; now it is certain.
-                live = None;
-                live_off(client.as_mut().and_then(|c| c.live_stop().err()));
+                let on = live.take().is_some();
+                live_off(end_live(&mut client, active || !on));
+                if on && !active {
+                    ui(ToUi::Idle); // with what it had handed to the planner
+                }
             }
             Some(ToWorker::LiveAudio(_, ended)) if ended.load(Ordering::Relaxed) => continue,
             Some(ToWorker::LiveAudio(pcm, _)) => {
@@ -649,13 +670,17 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                     }
                     _ => {}
                 }
-                let busy = match &event {
+                let news = match &event {
                     BrainEvent::LiveState(_) => true,
                     BrainEvent::LiveTranscript(t) => !t.text.trim().is_empty(),
-                    BrainEvent::Label(l) => matches!(l.label.as_str(), "Thinking" | "Working"),
+                    BrainEvent::Label(l) => {
+                        at_work = matches!(l.label.as_str(), "Thinking" | "Working");
+                        true
+                    }
+                    BrainEvent::Other(kind) => kind == ev::LIVE_ACTIVITY, // speech starts or ends
                     _ => false,
                 };
-                if busy && let Some((heard, ..)) = live.as_mut() {
+                if news && let Some((heard, ..)) = live.as_mut() {
                     *heard = Instant::now();
                 }
                 if let Some(u) = app::describe(&event) {
@@ -682,13 +707,14 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         }
         if let Some(why) = live.and_then(|(heard, usd, ends)| {
             let left = ends.saturating_duration_since(Instant::now());
-            app::live_over(heard.elapsed(), left, usd)
+            let quiet = if at_work { Duration::ZERO } else { heard.elapsed() };
+            app::live_over(quiet, left, usd)
         }) {
             live = None;
-            // A stop that cannot be sent: closing the session ends it too.
-            if client.as_mut().is_some_and(|c| c.live_stop().is_err()) {
-                client = None;
+            end_live(&mut client, active);
+            if client.is_none() {
                 active = false;
+                ui(ToUi::Idle);
             }
             live_off(Some(why));
         }
@@ -760,6 +786,9 @@ fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>, kind: impl Fn(Vec<u8>) 
             )
             .map_err(e("format"))?;
         let capture: IAudioCaptureClient = client.GetService().map_err(e("capture"))?;
+        if stop.load(Ordering::Relaxed) {
+            return Ok(()); // ended while Windows got the microphone ready
+        }
         client.Start().map_err(e("start"))?;
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
@@ -879,7 +908,7 @@ fn live_clicked(ui: &mut Ui) {
         );
     }
     let left = ui.settings.live_left(&today());
-    if left.is_zero() {
+    if left < Duration::from_secs(10) {
         return append_history(ui.main, app::LIVE_DAY_OVER);
     }
     note_front(ui);
@@ -914,31 +943,36 @@ fn live_began(ui: &mut Ui) {
     }
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, sink, report) = (stop.clone(), ui.worker.clone(), ui.post.clone());
-    std::thread::spawn(move || {
+    let last = ui.live_recorder.take();
+    ui.live_recorder = Some(std::thread::spawn(move || {
+        if let Some(last) = last {
+            let _ = last.join();
+        }
         let kind = |pcm| ToWorker::LiveAudio(pcm, flag.clone());
-        if let Err(e) = record(flag.clone(), sink.clone(), kind) {
+        // Once muted or ended, its failure is no news for what runs now.
+        if let Err(e) = record(flag.clone(), sink.clone(), kind)
+            && !flag.load(Ordering::Relaxed)
+        {
             let why = format!("{e}. Check Settings > Privacy > Microphone.");
             report(ToUi::Live(app::Live::Off(Some(why))));
             let _ = sink.send(ToWorker::Live(None));
         }
-    });
+    }));
     ui.live_mic = Some(stop);
 }
 
-/// Close the microphone of Live voice, or open it again.
+/// Close the microphone of Live voice, or open it again. While Live still
+/// connects this only decides how it starts.
 fn mute_clicked(ui: &mut Ui) {
-    if ui.live_since.is_none() {
-        return; // not on yet
-    }
     let off = !ui.pill.muted();
     ui.pill.mute(off);
     if off {
         if let Some(stop) = ui.live_mic.take() {
             stop.store(true, Ordering::Relaxed);
+            // A second of silence, so that words cut short still get their answer.
+            let _ = ui.worker.send(ToWorker::LiveAudio(vec![0; 48_000], Arc::default()));
         }
-        // A second of silence, so that words cut short still get their answer.
-        let _ = ui.worker.send(ToWorker::LiveAudio(vec![0; 48_000], Arc::default()));
-    } else {
+    } else if ui.live_since.is_some() {
         live_began(ui);
     }
     show_pill(ui);
@@ -951,15 +985,24 @@ fn today() -> String {
     format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
 }
 
+/// Count the seconds of Live voice since the last count, on the day they end.
+/// Done with each reply too, so that a crash loses little.
+fn live_count(ui: &mut Ui) {
+    let Some(since) = ui.live_since.as_mut() else { return };
+    let time = Duration::from_secs(since.elapsed().as_secs());
+    *since += time;
+    ui.settings.live_ran(today(), time);
+    save_settings(&ui.settings);
+}
+
 fn live_ended(ui: &mut Ui, why: Option<String>) {
     if let Some(stop) = ui.live_mic.take() {
         stop.store(true, Ordering::Relaxed);
     }
-    if let Some(since) = ui.live_since.take() {
-        ui.settings.live_ran(today(), since.elapsed());
-        save_settings(&ui.settings);
-    }
+    live_count(ui);
+    ui.live_since = None;
     let Some(usd) = ui.pill.live() else { return };
+    answer_confirm(ui, false); // what it was about to do ends with it
     ui.pill.set_live(false);
     if let Some(why) = why {
         append_history(ui.main, &why);
@@ -2352,6 +2395,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
             }
         }
         ToUi::Live(app::Live::Cost(_, refused)) => {
+            live_count(ui);
             if let Some(code) = refused {
                 append_history(ui.main, &format!("Error: Live: OpenAI said {code}"));
             }
@@ -2939,6 +2983,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         plan_stdin: None,
         talking: None,
         live_mic: None,
+        live_recorder: None,
         live_since: None,
         front: None,
         voice,
@@ -3183,6 +3228,7 @@ fn run_inner() -> Result<(), String> {
             plan_stdin: None,
             talking: None,
             live_mic: None,
+            live_recorder: None,
             live_since: None,
             front: None,
             voice: voice_tx,
@@ -3240,6 +3286,7 @@ fn run_inner() -> Result<(), String> {
     // Again after WM_DESTROY: it finds `Ui` in use when Quit comes under a menu
     // or message box of ours, and the join below would then never end.
     with_ui(|ui| {
+        live_ended(ui, None);
         let _ = ui.worker.send(ToWorker::Quit);
         answer_confirm(ui, false);
         ui.plan_stdin = None;

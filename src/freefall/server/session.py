@@ -1617,7 +1617,7 @@ class Session:
                 mac = resolve_platform(self.platform) == "macos"
                 prompt = live_prompt(
                     language=language_name(cfg.stt_language),
-                    opens=not self.local if mac else self.opens_off_mac(self.mode),
+                    opens=(not self.local and self.mode != "guide") if mac else self.opens_off_mac(self.mode),
                     # The macOS app can change mode while Live is on; the others end it.
                     dry_run=not mac and self.mode == "dry-run",
                 )

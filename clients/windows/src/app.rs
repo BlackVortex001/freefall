@@ -373,7 +373,7 @@ impl Settings {
         if self.live_day != day {
             (self.live_day, self.live_used) = (day, 0);
         }
-        self.live_used += time.as_secs_f64().ceil() as u64;
+        self.live_used += time.as_secs();
     }
 
     /// Who gets the screen, voice and app text for this model.

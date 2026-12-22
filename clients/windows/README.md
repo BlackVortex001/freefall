@@ -117,7 +117,8 @@ menu-bar popover:
   Stop, Esc twice, a change of mode or settings, after 2 minutes of silence,
   once the cost it was told reaches $1, or at the daily limit in Settings
   (30 minutes by default). Mute closes the microphone; the screen is still
-  sent. It answers in the language chosen in Settings. Push to talk is off
+  sent. It answers in the language chosen in Settings. Ending Live also
+  ends what it had handed to the planner. Push to talk is off
   meanwhile.
 - **Model and key.** The model (`vendor:model`, `fake:demo` by default) is
   saved in `%APPDATA%\Freefall\app.txt`; the key goes to Windows Credential
