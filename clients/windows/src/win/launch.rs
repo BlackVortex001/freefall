@@ -100,8 +100,20 @@ fn start_menu() -> Vec<(String, Entry)> {
     {
         shortcuts(&root, 0, &mut out);
     }
-    out.extend(packaged().into_iter().map(|(n, id)| (n, Entry::Packaged(id))));
+    for (name, id) in packaged() {
+        // The shown name is translated (Notepad is "Bloc-notes" in French);
+        // the package name is not, so both find the app.
+        if let Some(package) = package_name(&id) {
+            out.push((package.to_string(), Entry::Packaged(id.clone())));
+        }
+        out.push((name, Entry::Packaged(id)));
+    }
     out
+}
+
+/// `Microsoft.WindowsNotepad` from `Microsoft.WindowsNotepad_8wekyb3d8bbwe!App`.
+fn package_name(id: &str) -> Option<&str> {
+    id.split_once('!')?.0.split_once('_').map(|(name, _)| name)
 }
 
 fn shortcuts(dir: &Path, depth: u32, out: &mut Vec<(String, Entry)>) {
@@ -261,6 +273,18 @@ mod tests {
         assert!(shortcut_ok(r"\\server\share\app.exe", "").is_err(), "a network path");
         assert!(shortcut_ok("", "").is_err());
         assert!(app_id("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"));
+        assert_eq!(
+            package_name("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App"),
+            Some("Microsoft.WindowsNotepad")
+        );
+        assert_eq!(package_name("NoFamilyHash!App"), None);
+        let notepad = || Entry::Packaged("Microsoft.WindowsNotepad_8wekyb3d8bbwe!App".into());
+        let menu = [
+            ("Microsoft.WindowsNotepad".to_string(), notepad()),
+            ("Bloc-notes".to_string(), notepad()),
+        ];
+        assert!(open::pick(&menu, "notepad").is_ok());
+        assert!(open::pick(&menu, "bloc-notes").is_ok());
         assert!(
             !app_id("Microsoft.Windows.Explorer"),
             "a desktop entry comes from its shortcut"
