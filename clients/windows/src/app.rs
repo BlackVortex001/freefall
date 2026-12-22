@@ -25,8 +25,9 @@ pub const MODELS: &[&str] = &[
     "deepseek:deepseek-flash",
     DEMO_MODEL,
 ];
-/// Confirmation countdown, seconds: as the macOS app (Settings > Safety, 1-10, default 3).
-pub const COUNTDOWN_S: f64 = 3.0;
+/// Confirmation countdown, seconds: time to read the question and reach Now
+/// (3 s, the macOS default, was too short). No answer is still a no.
+pub const COUNTDOWN_S: f64 = 15.0;
 /// Where saved keys live in Windows Credential Manager: `Freefall:<ENV NAME>`.
 pub const CREDENTIAL_PREFIX: &str = "Freefall:";
 /// Push-to-talk speech when an OpenAI key is saved. Named to the brain with
@@ -305,6 +306,25 @@ pub fn describe(event: &BrainEvent) -> Option<ToUi> {
     }
 }
 
+/// Freefall's drawn pointer, one step (15 ms) nearer to where it acts: quick,
+/// then slower, there after about a fifth of a second.
+pub fn glide(from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
+    let [dx, dy] = [to[0] - from[0], to[1] - from[1]];
+    if f64::hypot(dx, dy) < 2.0 {
+        to
+    } else {
+        [from[0] + dx * 0.4, from[1] + dy * 0.4]
+    }
+}
+
+/// "Done: x" with how long it took.
+pub fn timed(line: ToUi, took: std::time::Duration) -> ToUi {
+    match line {
+        ToUi::Line(l) if l.starts_with("Done: ") => ToUi::Line(format!("{l} ({:.0} s)", took.as_secs_f64())),
+        other => other,
+    }
+}
+
 /// Why a task the user interrupted stopped; the brain's event has only its title.
 pub fn takeover_line(kind: UserEventKind) -> String {
     let what = match kind {
@@ -324,6 +344,18 @@ pub fn task_ended(event: &BrainEvent) -> bool {
         BrainEvent::Label(l) => matches!(l.label.as_str(), "Paused" | "Listening"),
         _ => false,
     }
+}
+
+/// May one yes answer this same question for the rest of the task? Only Return
+/// where the brain asks because of what has focus (each cell of a sheet). A
+/// Return it asks about for another reason names none, and a press on a named
+/// button, a link or a typed text is asked every time.
+pub fn may_allow_for_task(summary: &str) -> bool {
+    ["press return", "press enter"].iter().any(|key| {
+        summary
+            .strip_prefix(key)
+            .is_some_and(|s| s.starts_with(" (the focused element is "))
+    })
 }
 
 /// How long a confirmation waits, as the macOS app: the brain's countdown,
@@ -396,7 +428,7 @@ pub fn modes(drive_allowed: bool) -> Vec<Mode> {
 pub fn mode_name(m: Mode) -> (&'static str, &'static str) {
     match m {
         Mode::DryRun => ("Dry-run", "Plans only: nothing is clicked or typed."),
-        Mode::Background => ("Background", "Works in the app you were using; your pointer stays."),
+        Mode::Background => ("Background", "Works in one app with its own pointer; yours stays free."),
         Mode::Guide => ("Guide", "Explains and points, never acts."),
         Mode::Drive => ("Drive", "Uses your real mouse and keyboard. Touch them to take over."),
     }
@@ -633,6 +665,29 @@ mod tests {
         assert_eq!(tone("> open notepad"), Tone::Ask);
         assert_eq!(tone("Done: x"), Tone::Good);
         assert_eq!(tone("Stopped: Esc pressed twice"), Tone::Bad);
+        for (summary, may) in [
+            ("press return (the focused element is unknown)", true),
+            (
+                "press enter (the focused element is document \"Book1\", where Return may send)",
+                true,
+            ),
+            ("press return", false),
+            ("press return (button \"Send\")", false),
+            ("press space (button \"Delete selected\")", false),
+            ("press shift+delete (the focused element is unknown)", false),
+            ("Open https://example.com", false),
+            ("type \"press return (the focused element is \"", false),
+        ] {
+            assert_eq!(may_allow_for_task(summary), may, "{summary}");
+        }
+        let mut p = [0.0, 0.0];
+        let steps = (1..).find(|_| {
+            p = glide(p, [3840.0, -2160.0]);
+            p == [3840.0, -2160.0]
+        });
+        assert!(steps.is_some_and(|n| n < 20), "{steps:?}");
+        let took = std::time::Duration::from_millis(8300);
+        assert!(matches!(timed(ToUi::Line("Done: x".into()), took), ToUi::Line(l) if l == "Done: x (8 s)"));
         let line = takeover_line(UserEventKind::MouseMove);
         assert!(line.contains("the mouse moved"));
         assert_eq!(tone(&line), Tone::Bad);

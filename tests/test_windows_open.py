@@ -3,7 +3,11 @@
 
 from types import SimpleNamespace
 
+from brain_host import as_brain_host
+
 from freefall.brain.prompt import WINDOWS_OPEN_COMMAND_LINE, system_prompt
+from freefall.commands import parse_line
+from freefall.safety import SafetyGate
 from freefall.server.session import Session
 
 
@@ -28,6 +32,15 @@ def test_the_windows_prompt_has_spreadsheet_and_video_keys():
     for platform, has in (("windows", True), ("macos", False), ("linux", False)):
         prompt = system_prompt(platform=platform)
         assert ("In a spreadsheet" in prompt and "On YouTube" in prompt) is has
+
+
+def test_the_keys_between_spreadsheet_cells_do_not_ask(monkeypatch):
+    as_brain_host(monkeypatch, "windows")
+    # Return asks (it can send a message); the prompt names these instead.
+    gate = SafetyGate(None, platform="windows")
+    for key in ("down", "tab"):
+        assert not gate.needs_risk_check(parse_line(f"press {key}")), key
+    assert gate.needs_risk_check(parse_line("press return"))
 
 
 def test_open_off_mac_needs_the_capability_and_drive():

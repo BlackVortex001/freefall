@@ -22,6 +22,8 @@ use crate::hooks::{self, Pumped};
 static SINK: OnceLock<Mutex<Option<Sender<UserEvent>>>> = OnceLock::new();
 /// Set when GetMessageW fails on the hook thread (the hooks are gone).
 static LOST: AtomicBool = AtomicBool::new(false);
+/// Small mouse motion by the user, not passed on as a takeover.
+static DRIFT: Mutex<hooks::Drift> = Mutex::new(hooks::Drift::new());
 static CLOCK: OnceLock<Instant> = OnceLock::new();
 
 fn now() -> f64 {
@@ -71,7 +73,9 @@ unsafe extern "system" fn mouse(code: i32, wparam: WPARAM, lparam: LPARAM) -> LR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points to an MSLLHOOKSTRUCT.
         let m = unsafe { &*(lparam.0 as *const MSLLHOOKSTRUCT) };
-        forward(hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now()));
+        let e = hooks::mouse(wparam.0 as u32, m.dwExtraInfo, now());
+        // A poisoned lock passes everything on: the safe side.
+        forward(e.filter(|e| DRIFT.lock().map_or(true, |mut d| d.passes(e, m.pt.x, m.pt.y))));
     }
     // SAFETY: as above.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

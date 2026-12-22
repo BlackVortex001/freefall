@@ -230,6 +230,9 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(brain.expect("ax.elements")["unchanged"], json!(true));
 
     let el = |n| json!({"table": "t1", "n": n});
+    let points = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let log = points.clone();
+    c.set_command_observer(Box::new(move |_, at, _| log.borrow_mut().push(at)));
     let r = command(
         &mut brain,
         &mut c,
@@ -248,6 +251,12 @@ fn private_background_session_acts_on_the_target_without_the_pointer() {
     assert_eq!(r[4]["observed"]["via"], json!("pid-events"));
     assert_eq!(h.acted.borrow().len(), 2);
     assert!(h.posted.borrow().iter().all(|(m, _)| *m == Mode::Background));
+    // An element line points at the middle of its element, mapped from the
+    // 1280x800 frame to its 816x516 region; an old table at nothing.
+    let [x, y] = points.borrow()[0].unwrap();
+    let want = [92.0 + 640.5 * 816.0 / 1280.0, 92.0 + 315.5 * 516.0 / 800.0];
+    assert!((x - want[0]).abs() < 0.01 && (y - want[1]).abs() < 0.01, "{x} {y}");
+    assert_eq!(points.borrow()[3], None);
 
     // The element moved: the old table no longer holds.
     h.tree.borrow_mut()[0].rect = [10, 10, 80, 30];

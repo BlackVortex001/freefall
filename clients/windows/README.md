@@ -79,12 +79,18 @@ menu-bar popover:
   Now in the pill. Background, Guide and Private mode never
   open; Dry-run plans it.
 - **Confirmations.** When the brain asks before a send, delete, payment or
-  password, the pill asks and counts down (3 s, as the macOS default). Now
-  does it; Cancel, Stop or the end of the countdown does not. The question is
+  password, the pill asks and counts down (15 s). Now
+  does it; Cancel, Stop or the end of the countdown does not. For Return where
+  the focused element is the reason (a cell of a sheet), Allow for this task
+  also answers yes to that same question until the task ends or Stop, in Drive
+  and only while the same window (and title) is in front; links, named
+  buttons (Send, Delete) and typed text are asked every time. The question is
   never cut short: one that cannot fit on the screen is a no.
   Esc twice or a takeover while it waits turns a Now into a no.
-- **Companion.** A dot and the command's text show where each pointer
-  command acts, before it runs; hidden when the task ends.
+- **Companion.** Freefall's own pointer, a blue arrow with the command's
+  text, glides to where each pointer command acts; hidden when the task ends.
+  It is drawn: in Background your pointer stays yours, in Drive the real one
+  moves too.
 - **Push to talk.** Hold Ctrl+Space (Ctrl+Shift+Space when another program
   has Ctrl+Space) to talk; the default microphone is recorded as PCM16 at
   24 kHz while the keys are held, then the brain transcribes it. The Talk
@@ -150,7 +156,9 @@ model never sees them. Frames are sent only while a task runs.
 Esc twice stops the session in every mode. Takeover (user input interrupting
 the agent) applies while commands run or the agent holds a key or button,
 and not in background or guide mode, as in the macOS app: the rest of the
-batch never runs and held keys are let go.
+batch never runs and held keys are let go. A key, a click or the wheel takes
+over at once; the mouse has to travel 48 pixels within half a second (the
+macOS app's Assistive tolerance), so a nudge does not stop a task.
 
 Esc twice may not reach Freefall while a window running as administrator
 has focus: Windows does not pass input meant for an elevated window to a

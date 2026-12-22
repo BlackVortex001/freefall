@@ -94,6 +94,11 @@ jobs:
           $p.Refresh()
           "open: $($p.MainWindowTitle)"
           if (-not $p.MainWindowTitle.StartsWith("Freefall 0.3.")) { throw "no Freefall window" }
+          # A second start shows the first and ends.
+          $again = Start-Process clients/target/release/freefall-app.exe -PassThru
+          $null = $again.Handle
+          if (-not $again.WaitForExit(10000)) { throw "two Freefall apps are open" }
+          if ($again.ExitCode -ne 0 -or $p.HasExited) { throw "the second start broke something" }
           $p.Kill()
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:

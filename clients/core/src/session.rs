@@ -544,6 +544,13 @@ impl<T: Transport> Client<T> {
     /// Where a command's pointer goes on screen, from its batch frame's mapping.
     fn screen_point(&self, c: &WireCommand) -> Option<[f64; 2]> {
         let line = lines::parse(&c.line).ok()?;
+        if let Some(r) = &c.element {
+            // The middle of the element, as in the table the brain chose it from.
+            let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table)?;
+            let e = table.iter().find(|e| e.n == Some(r.n))?;
+            let (x, y) = self.mapping_for(c)?.to_global(e.x + e.w / 2, e.y + e.h / 2).ok()?;
+            return Some([x, y]);
+        }
         plan::plan(&line, &self.mapping_for(c)?)
             .ok()?
             .iter()
@@ -756,7 +763,7 @@ impl<T: Transport> Client<T> {
                 confirm_id: "open-link".into(),
                 cmd_id: None,
                 summary: format!("Open {host} ({url})"),
-                countdown_s: 10.0,
+                countdown_s: 15.0,
             };
             // What the person did before the question still counts as usual.
             if self.poll_user()? != Decision::Ignore || self.stopped {

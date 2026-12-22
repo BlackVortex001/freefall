@@ -100,6 +100,41 @@ pub fn mouse(wparam: u32, extra: usize, t: f64) -> Option<UserEvent> {
     })
 }
 
+/// Travel, pixels in a straight line within half a second, that makes mouse
+/// motion the user's (the macOS app's Assistive tolerance): a nudged desk or
+/// a drifting mouse does not stop a task. Clicks, keys and scrolls always do.
+const MIN_TRAVEL: f64 = 48.0;
+const TRAVEL_WINDOW_S: f64 = 0.5;
+
+/// Tells a deliberate mouse move from a nudge.
+#[derive(Debug, Default)]
+pub struct Drift {
+    moves: Vec<(f64, i32, i32)>,
+}
+
+impl Drift {
+    pub const fn new() -> Self {
+        Drift { moves: Vec::new() }
+    }
+
+    /// Should the session hear of `e`, an event with the pointer at `x`, `y`?
+    pub fn passes(&mut self, e: &UserEvent, x: i32, y: i32) -> bool {
+        if e.kind != UserEventKind::MouseMove {
+            return true;
+        }
+        if e.tag == freefall_client_core::safety::EVENT_TAG {
+            // The agent moved the pointer: its jump is not the user's travel.
+            self.moves.clear();
+            return true;
+        }
+        self.moves.retain(|m| e.t - m.0 <= TRAVEL_WINDOW_S);
+        self.moves.push((e.t, x, y));
+        // From any of them: a sweep back over its start travels too.
+        let far = |m: &(f64, i32, i32)| f64::hypot((x - m.1) as f64, (y - m.2) as f64) >= MIN_TRAVEL;
+        self.moves.iter().any(far)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +183,32 @@ mod tests {
         assert_eq!(mouse(WM_MOUSEHWHEEL, 0, 0.0).unwrap().kind, UserEventKind::Scroll);
         assert!(mouse(0x0999, 0, 0.0).is_none());
         assert!(keyboard(0x0999, VK_ESCAPE, 0, 0.0).is_none());
+    }
+
+    #[test]
+    fn a_nudged_mouse_does_not_take_over_but_a_deliberate_move_does() {
+        let mv = |extra, t| mouse(WM_MOUSEMOVE, extra, t).unwrap();
+        let mut d = Drift::new();
+        // Jitter in place, for as long as it likes.
+        assert!((0..200).all(|i| !d.passes(&mv(0, i as f64 * 0.01), 500 + i % 7, 300)));
+        // The agent's jump across the screen is not the user's travel.
+        assert!(d.passes(&mv(EXTRA_INFO, 2.0), 1500, 900));
+        assert!(!d.passes(&mv(0, 2.01), 1503, 900));
+        // A real move: the arbiter hears enough of it to interrupt.
+        let mut a = InputArbiter::new();
+        let mut took_over = false;
+        for i in 0..20 {
+            let e = mv(0, 3.0 + i as f64 * 0.01);
+            took_over |= d.passes(&e, 1500 - i * 10, 900) && a.observe(e, true) == Decision::Interrupt;
+        }
+        assert!(took_over);
+        // 30 px one way, then 50 px back: far from the turn, not from the start.
+        let mut d = Drift::new();
+        assert!(!d.passes(&mv(0, 3.0), 500, 300));
+        assert!(!d.passes(&mv(0, 3.1), 530, 300));
+        assert!(d.passes(&mv(0, 3.2), 480, 300));
+        // A click counts wherever the pointer is.
+        assert!(d.passes(&mouse(WM_LBUTTONDOWN, 0, 4.0).unwrap(), 0, 0));
     }
 
     #[test]

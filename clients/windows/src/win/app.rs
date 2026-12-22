@@ -15,13 +15,13 @@ use freefall_client_core::protocol::{BrainEvent, Mode};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateBitmap, CreateDIBSection, CreatePen, CreateRoundRectRgn,
-    CreateSolidBrush, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_EDITCONTROL, DT_SINGLELINE,
-    DT_VCENTER, DT_WORDBREAK, DeleteObject, Ellipse, EndPaint, FillRect, GetDC, GetStockObject, HBRUSH, HDC,
-    InvalidateRect, LineTo, MoveToEx, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, Polyline, Rectangle, ReleaseDC, SelectObject,
-    SetBkColor, SetBkMode, SetTextColor, SetWindowRgn, TRANSPARENT, TextOutW,
+    CreateSolidBrush, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_EDITCONTROL, DT_SINGLELINE, DT_VCENTER,
+    DT_WORDBREAK, DeleteObject, Ellipse, EndPaint, FillRect, GetDC, GetStockObject, HBRUSH, HDC, InvalidateRect,
+    LineTo, MoveToEx, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, Polygon, Polyline, Rectangle, ReleaseDC, RoundRect,
+    SelectObject, SetBkColor, SetTextColor, SetWindowRgn,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -34,6 +34,7 @@ use windows::Win32::Security::Credentials::{
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::RichEdit::{
     CFE_BOLD, CFM_BOLD, CFM_COLOR, CHARFORMATW, EM_EXLIMITTEXT, EM_SETCHARFORMAT, SCF_SELECTION,
@@ -56,6 +57,10 @@ use crate::win;
 use crate::win::look::{self, Font, Kind, font, scale};
 use freefall_client_core::owner;
 use freefall_client_core::privacy::{self, CaptureScope, TargetBinding};
+
+/// Between two pictures of the screen while a task runs: after each action the
+/// brain waits for one that shows it.
+const FRAME_GAP: Duration = Duration::from_millis(250);
 
 const WM_WAKE: u32 = WM_APP + 1;
 const WM_TRAY: u32 = WM_APP + 2;
@@ -83,12 +88,16 @@ const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Dri
 const ID_NOW: i32 = 201;
 const ID_CANCEL: i32 = 202;
 const ID_TALK_SEND: i32 = 203;
+const ID_ALLOW_TASK: i32 = 204;
 const ID_QUIT: usize = 301;
 const ID_OPEN: usize = 302;
 const TIMER_TALK: usize = 1;
 const TIMER_COUNTDOWN: usize = 2;
 const TIMER_PILL: usize = 3;
 const TIMER_PILL_END: usize = 4;
+const TIMER_GLIDE: usize = 5;
+/// Freefall's pointer and its label, at 100 %.
+const POINTER_SIZE: [i32; 2] = [360, 44];
 const HOTKEY_TALK: i32 = 1;
 const KEY: COLORREF = COLORREF(0x00FF00FF); // magenta: transparent in the companion
 
@@ -113,7 +122,12 @@ struct Ui {
     voice: Sender<Option<String>>,
     post: Arc<dyn Fn(ToUi) + Send + Sync>,
     pending: Option<(Sender<bool>, Instant, String)>,
+    /// Questions already answered for the rest of the task (Allow for this
+    /// task), each with the window that was in front.
+    allowed: Vec<(String, (isize, String))>,
     point: Option<([f64; 2], String)>,
+    /// Where Freefall's drawn pointer is now, on its way to `point`.
+    pointer: [f64; 2],
 }
 
 /// What the pill's paint needs, apart from `Ui`: a paint can come while a
@@ -295,6 +309,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     let mut front: Option<isize> = None;
     let mut bound: Option<TargetBinding> = None;
     let mut last_frame = Instant::now();
+    let mut began = Instant::now();
     let connect = |settings: &Settings,
                    brain: &mut Option<brain::Ensured>,
                    target: Option<&(TargetBinding, String)>|
@@ -350,7 +365,11 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         c.set_command_observer(Box::new(move |cmd, at, mapping| {
             match mapping.and_then(|m| app::ink(&cmd.line, &m)) {
                 Some(ink) => show(ToUi::Ink(ink)),
-                None => show(ToUi::Point(at, cmd.line.clone())),
+                // Without the text it types: that can be private.
+                None => show(ToUi::Point(
+                    at,
+                    cmd.line.split('"').next().unwrap_or_default().trim_end().into(),
+                )),
             }
         }));
         let created = c.start(Duration::from_secs(5))?;
@@ -407,7 +426,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                     failed(e);
                 } else if let Some(c) = client.as_mut() {
                     match c.capture_once().and_then(|_| c.send_text(&text)) {
-                        Ok(()) => (active, last_frame) = (true, Instant::now()),
+                        Ok(()) => (active, last_frame, began) = (true, Instant::now(), Instant::now()),
                         Err(e) => {
                             failed(e);
                             client = None;
@@ -429,7 +448,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 match (talk_failed.take(), client.as_mut()) {
                     (Some(e), _) => failed(e),
                     (None, Some(c)) => match c.capture_once().and_then(|_| c.end_audio(pointer)) {
-                        Ok(()) => (active, last_frame) = (true, Instant::now()),
+                        Ok(()) => (active, last_frame, began) = (true, Instant::now(), Instant::now()),
                         Err(e) => failed(e),
                     },
                     // Let go before the microphone gave anything.
@@ -478,7 +497,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                     .map(|k| ToUi::Line(app::takeover_line(k)))
                     .or_else(|| app::describe(&event))
                 {
-                    ui(u);
+                    ui(app::timed(u, began.elapsed()));
                 }
                 if app::task_ended(&event) {
                     active = false; // frames only while a task runs
@@ -493,7 +512,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 continue;
             }
         }
-        if active && last_frame.elapsed() >= Duration::from_secs(1) {
+        if active && last_frame.elapsed() >= FRAME_GAP {
             if let Some(c) = client.as_mut()
                 && let Err(e) = c.capture_once()
             {
@@ -700,6 +719,7 @@ const NO_WORKER: &str = "Freefall cannot run anything: restart it (Quit is in th
 /// model does not see it, and a click meant for the app under it would land
 /// on it. The pill takes over.
 fn begin(ui: &mut Ui, task: &str, step: &str) {
+    ui.allowed.clear();
     ui.pill.work(task, step);
     set_text(ui.main, ID_STATUS, step);
     if ui.settings.mode == Mode::Drive {
@@ -1163,6 +1183,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
         ID_STOP => {
             draw_ink(ui, app::Ink::Clear);
             answer_confirm(ui, false); // the worker waits for it before it can stop
+            ui.allowed.clear(); // not for a question already on its way
             let _ = ui.voice.send(None);
             let _ = ui.worker.send(ToWorker::Stop);
         }
@@ -1217,9 +1238,33 @@ fn countdown_tick(ui: &mut Ui) {
     show_pill(ui);
 }
 
+/// The window in front and its title: a grant holds only there, not in another
+/// app, dialog or browser tab, where the same Return could send or delete.
+fn place() -> (isize, String) {
+    let mut title = [0u16; 256];
+    // SAFETY: plain queries; a window that is gone gives an empty title.
+    unsafe {
+        let h = GetForegroundWindow();
+        let n = GetWindowTextW(h, &mut title).max(0) as usize;
+        (h.0 as isize, String::from_utf16_lossy(&title[..n]))
+    }
+}
+
+/// Drive only: elsewhere the keys do not go to the window in front.
+fn may_allow(ui: &Ui, summary: &str) -> bool {
+    ui.settings.mode == Mode::Drive && app::may_allow_for_task(summary)
+}
+
 fn show_confirm(ui: &mut Ui, summary: String, seconds: f64, reply: Sender<bool>) {
     if let Some((old, _, _)) = ui.pending.take() {
         let _ = old.send(false);
+    }
+    if may_allow(ui, &summary) {
+        let here = place();
+        if ui.allowed.iter().any(|(s, at)| *s == summary && *at == here) {
+            let _ = reply.send(true);
+            return;
+        }
     }
     ui.pending = Some((reply, Instant::now() + Duration::from_secs_f64(seconds), summary));
     ui.pill.ask();
@@ -1289,6 +1334,9 @@ fn show_pill(ui: &mut Ui) -> bool {
             None => ui.pill.text(),
         };
         let buttons: &[(i32, i32)] = match phase {
+            Phase::Confirm if ui.pending.as_ref().is_some_and(|(_, _, s)| may_allow(ui, s)) => {
+                &[(ID_CANCEL, 76), (ID_ALLOW_TASK, 150), (ID_NOW, 64)]
+            }
             Phase::Confirm => &[(ID_CANCEL, 76), (ID_NOW, 64)],
             Phase::Listening { click: true } => &[(ID_TALK_SEND, 64)],
             _ => &[],
@@ -1373,7 +1421,7 @@ fn show_pill(ui: &mut Ui) -> bool {
         PILL.with(|p| *p.borrow_mut() = (parts, main, hint));
 
         let mut x = w - px(8);
-        for id in [ID_NOW, ID_CANCEL, ID_TALK_SEND] {
+        for id in [ID_NOW, ID_ALLOW_TASK, ID_CANCEL, ID_TALK_SEND] {
             let b = item(h, id);
             match buttons.iter().find(|(i, _)| *i == id) {
                 Some((_, bw)) => {
@@ -1540,7 +1588,7 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_DRAWITEM => {
             // SAFETY: Windows passes a DRAWITEMSTRUCT for our button.
             let d = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
-            let kind = if d.CtlID as i32 == ID_CANCEL {
+            let kind = if matches!(d.CtlID as i32, ID_CANCEL | ID_ALLOW_TASK) {
                 Kind::Dark
             } else {
                 Kind::Primary
@@ -1554,6 +1602,15 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let (id, code) = ((wp.0 & 0xFFFF) as i32, (wp.0 >> 16) as u32);
             with_ui(|ui| match id {
                 ID_NOW | ID_CANCEL => answer_confirm(ui, id == ID_NOW),
+                ID_ALLOW_TASK => {
+                    if let Some((_, until, summary)) = &ui.pending
+                        && Instant::now() < *until
+                        && may_allow(ui, summary)
+                    {
+                        ui.allowed.push((summary.clone(), place()));
+                    }
+                    answer_confirm(ui, true);
+                }
                 ID_TALK_SEND => on_command(ui, id, code),
                 _ => {}
             });
@@ -1568,26 +1625,50 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     }
 }
 
+/// Freefall's own pointer: a blue arrow that glides to where each command acts.
+/// It is a picture; the person's pointer is not touched by it. A command with
+/// no place on the screen (keys, typing) leaves it where it is.
 fn show_point(ui: &mut Ui, at: Option<[f64; 2]>, line: String) {
-    ui.point = at.map(|p| (p, line));
-    // SAFETY: our own layered window.
-    unsafe {
-        match &ui.point {
-            Some((p, _)) => {
-                let _ = SetWindowPos(
-                    ui.overlay,
-                    Some(HWND_TOPMOST),
-                    p[0] as i32 - 14,
-                    p[1] as i32 - 14,
-                    360,
-                    32,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-                let _ = InvalidateRect(Some(ui.overlay), None, true);
-            }
-            None => {
+    let Some(to) = at else {
+        if line.is_empty() {
+            ui.point = None;
+            // SAFETY: our own window and timer.
+            unsafe {
+                let _ = KillTimer(Some(ui.main), TIMER_GLIDE);
                 let _ = ShowWindow(ui.overlay, SW_HIDE);
             }
+        }
+        return;
+    };
+    if ui.point.is_none() {
+        ui.pointer = to; // first shown where it acts
+    }
+    ui.point = Some((to, line));
+    // SAFETY: our own window and timer.
+    unsafe {
+        let _ = InvalidateRect(Some(ui.overlay), None, true);
+        SetTimer(Some(ui.main), TIMER_GLIDE, 15, None);
+    }
+    glide_tick(ui);
+}
+
+fn glide_tick(ui: &mut Ui) {
+    let Some((to, _)) = ui.point else { return };
+    ui.pointer = app::glide(ui.pointer, to);
+    // SAFETY: our own layered window and timer.
+    unsafe {
+        let dpi = GetDpiForWindow(ui.overlay);
+        let _ = SetWindowPos(
+            ui.overlay,
+            Some(HWND_TOPMOST),
+            ui.pointer[0] as i32 - scale(1, dpi),
+            ui.pointer[1] as i32 - scale(1, dpi),
+            scale(POINTER_SIZE[0], dpi),
+            scale(POINTER_SIZE[1], dpi),
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        if ui.pointer == to {
+            let _ = KillTimer(Some(ui.main), TIMER_GLIDE);
         }
     }
 }
@@ -1612,6 +1693,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
             append_history(ui.main, &why);
             set_text(ui.main, ID_STATUS, "Idle");
             ui.pill.fail(&why);
+            ui.allowed.clear();
             show_point(ui, None, String::new());
         }
         ToUi::Say(text) => {
@@ -1626,7 +1708,10 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
             seconds,
             reply,
         } => return show_confirm(ui, summary, seconds, reply),
-        ToUi::Idle => show_point(ui, None, String::new()),
+        ToUi::Idle => {
+            ui.allowed.clear();
+            show_point(ui, None, String::new());
+        }
         ToUi::Ink(ink) => draw_ink(ui, ink),
     }
     if news {
@@ -1765,6 +1850,7 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 TIMER_COUNTDOWN => with_ui(countdown_tick),
                 TIMER_PILL => with_ui(pill_tick),
                 TIMER_PILL_END => with_ui(pill_end),
+                TIMER_GLIDE => with_ui(glide_tick),
                 _ => None,
             };
             LRESULT(0)
@@ -1843,7 +1929,7 @@ extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         // SAFETY: default handling.
         return unsafe { DefWindowProcW(h, msg, wp, lp) };
     }
-    let label = with_ui(|ui| ui.point.as_ref().map(|(_, l)| l.clone()))
+    let label: String = with_ui(|ui| ui.point.as_ref().map(|(_, l)| l.chars().take(48).collect()))
         .flatten()
         .unwrap_or_default();
     // SAFETY: painting our own window between BeginPaint and EndPaint; GDI
@@ -1853,18 +1939,33 @@ extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         let dc = BeginPaint(h, &mut ps);
         let key = CreateSolidBrush(KEY);
         FillRect(dc, &ps.rcPaint, key);
-        let dot = CreateSolidBrush(COLORREF(0x00F5_8A3B)); // BGR: a Freefall blue
-        let old = SelectObject(dc, dot.into());
-        let _ = Ellipse(dc, 4, 4, 24, 24);
-        SelectObject(dc, old);
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(0x0000_0000));
-        let font = GetStockObject(DEFAULT_GUI_FONT);
-        SelectObject(dc, font);
-        let text: Vec<u16> = label.chars().take(48).collect::<String>().encode_utf16().collect();
-        let _ = TextOutW(dc, 30, 8, &text);
+        let dpi = GetDpiForWindow(h);
+        let px = |v| scale(v, dpi);
+        let blue = CreateSolidBrush(look::ACCENT);
+        let edge = CreatePen(PS_SOLID, px(1), look::CARD);
+        let old = (SelectObject(dc, blue.into()), SelectObject(dc, edge.into()));
+        // The tip is the window's first corner (glide_tick).
+        let arrow = [[1, 1], [1, 19], [5, 15], [8, 22], [12, 20], [9, 14], [15, 14]];
+        let _ = Polygon(dc, &arrow.map(|[x, y]| POINT { x: px(x), y: px(y) }));
+        if !label.is_empty() {
+            let f = font(Font::Body, dpi);
+            let mut r = RECT::default();
+            look::text(dc, &label, f, look::CARD, &mut r, DT_CALCRECT | DT_SINGLELINE);
+            let right = (px(26) + r.right).min(px(POINTER_SIZE[0]) - px(7));
+            let _ = RoundRect(dc, px(18), px(18), right + px(7), px(42), px(10), px(10));
+            let mut r = RECT {
+                left: px(25),
+                top: px(18),
+                right,
+                bottom: px(42),
+            };
+            look::text(dc, &label, f, look::CARD, &mut r, DT_SINGLELINE | DT_VCENTER);
+        }
+        SelectObject(dc, old.0);
+        SelectObject(dc, old.1);
         let _ = DeleteObject(key.into());
-        let _ = DeleteObject(dot.into());
+        let _ = DeleteObject(blue.into());
+        let _ = DeleteObject(edge.into());
         let _ = EndPaint(h, &ps);
     }
     LRESULT(0)
@@ -2097,7 +2198,12 @@ fn create_windows() -> Result<Windows, String> {
     )?;
     // SAFETY: our own layered window, opaque.
     unsafe { SetLayeredWindowAttributes(pill, COLORREF(0), 255, LWA_ALPHA) }.map_err(|e| e.to_string())?;
-    for (id, name) in [(ID_CANCEL, "Cancel"), (ID_NOW, "Now"), (ID_TALK_SEND, "Send")] {
+    for (id, name) in [
+        (ID_CANCEL, "Cancel"),
+        (ID_ALLOW_TASK, "Allow for this task"),
+        (ID_NOW, "Now"),
+        (ID_TALK_SEND, "Send"),
+    ] {
         let style = BS_OWNERDRAW as u32 | WS_TABSTOP.0;
         let b = control(pill, w!("BUTTON"), name, style, Default::default(), [0; 4], id);
         // SAFETY: our own button.
@@ -2151,7 +2257,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     win::init()?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let w = create_windows()?;
-    for h in [w.main, w.pill] {
+    for h in [w.main, w.pill, w.overlay] {
         // SAFETY: our own windows, in these pictures only.
         unsafe { SetWindowDisplayAffinity(h, WDA_NONE) }.map_err(|e| e.to_string())?;
     }
@@ -2175,7 +2281,9 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         voice,
         post: Arc::new(|_| {}),
         pending: None,
+        allowed: Vec::new(),
         point: None,
+        pointer: [0.0; 2],
     };
     let shoot = |name: &str, h: HWND, margin: i32| -> Result<(), String> {
         for _ in 0..10 {
@@ -2231,6 +2339,14 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         shoot(name, w.pill, 12)?;
         answer_confirm(&mut ui, false);
     }
+    show_confirm(
+        &mut ui,
+        "press return (the focused element is unknown)".into(),
+        15.0,
+        mpsc::channel().0,
+    );
+    shoot("8b-pill-question-repeats", w.pill, 12)?;
+    answer_confirm(&mut ui, false);
     ui.pill.on(&ToUi::Say("245 * 18 = 4410".into()));
     ui.pill.on(&ToUi::Idle);
     show_pill(&mut ui);
@@ -2238,10 +2354,64 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     ui.pill
         .fail("Stopped: command failed or denied: click (off_target_window)");
     show_pill(&mut ui);
-    shoot("10-pill-stopped", w.pill, 12)
+    shoot("10-pill-stopped", w.pill, 12)?;
+    show_point(&mut ui, Some([400.0, 300.0]), "click 400 300".into());
+    UI.with(|u| *u.borrow_mut() = Some(ui)); // its paint reads the label there
+    shoot("11-pointer", w.overlay, 0)
+}
+
+/// One Freefall at a time. The same build already open: show it and return
+/// true. Another build (from before an update): it quits, as from its menu.
+fn already_open() -> Result<bool, String> {
+    // SAFETY: messages to the window of another Freefall, found by its class;
+    // the process handle is closed here.
+    unsafe {
+        let Ok(old) = FindWindowW(w!("FreefallMain"), None) else {
+            return Ok(false);
+        };
+        let mut title = [0u16; 128];
+        let n = GetWindowTextW(old, &mut title).max(0) as usize;
+        // Any program can name a window class so: only Freefall gets a message.
+        let pid = win::probe::pid_of(old);
+        // (An update renames the .exe of a running Freefall to an .rbf file.)
+        let exe = win::probe::image_path(pid).unwrap_or_default().to_lowercase();
+        if !exe.ends_with("\\freefall-app.exe") && !exe.ends_with(".rbf") {
+            return Ok(false);
+        }
+        if String::from_utf16_lossy(&title[..n]) == format!("Freefall {}", crate::BUILD) {
+            if IsWindowVisible(old).as_bool() {
+                let _ = SetForegroundWindow(old);
+            } else {
+                // As a click on its icon.
+                let _ = PostMessageW(Some(old), WM_TRAY, WPARAM(0), LPARAM(WM_LBUTTONUP as isize));
+            }
+            return Ok(true);
+        }
+        // Until it is gone its brain keeps the port. While a message box of its
+        // own is open (its window is disabled) it cannot quit cleanly: not asked.
+        let process = OpenProcess(PROCESS_SYNCHRONIZE, false, pid);
+        let gone = process.is_ok_and(|p| {
+            let gone = windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(old).as_bool()
+                && PostMessageW(Some(old), WM_DESTROY, WPARAM(0), LPARAM(0)).is_ok()
+                && WaitForSingleObject(p, 15_000) == WAIT_OBJECT_0;
+            let _ = CloseHandle(p);
+            gone
+        });
+        if gone {
+            Ok(false)
+        } else {
+            Err(
+                "An older Freefall is still open. Quit it from its icon near the clock, then start Freefall again."
+                    .into(),
+            )
+        }
+    }
 }
 
 fn run_inner() -> Result<(), String> {
+    if already_open()? {
+        return Ok(());
+    }
     win::init()?;
     let settings = load_settings();
     let Windows {
@@ -2320,7 +2490,9 @@ fn run_inner() -> Result<(), String> {
             voice: voice_tx,
             post: poster,
             pending: None,
+            allowed: Vec::new(),
             point: None,
+            pointer: [0.0; 2],
         })
     });
     with_ui(|ui| {
