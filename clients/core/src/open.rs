@@ -121,6 +121,9 @@ pub fn pick<'a, T: PartialEq>(entries: &'a [(String, T)], want: &str) -> Result<
     match found.as_slice() {
         [] => Err(format!("bad_command: no Start menu app is named \"{want}\"")),
         [first, rest @ ..] if rest.iter().all(|e| e.1 == first.1) => Ok(first),
+        // One name listed twice (all users and this user, say): the first,
+        // which callers list machine-wide first.
+        [first, rest @ ..] if rest.iter().all(|e| e.0.to_lowercase() == first.0.to_lowercase()) => Ok(first),
         many => {
             let mut names: Vec<&str> = many.iter().map(|(n, _)| n.as_str()).collect();
             names.sort_unstable();
@@ -195,10 +198,13 @@ mod tests {
             ("WordPad".into(), 3),
             ("Notepad".into(), 4),
             ("Notepad".into(), 4),
+            ("Firefox".into(), 5),
+            ("firefox".into(), 6),
         ];
         assert_eq!(pick(&apps, "edge").unwrap().1, 1);
         assert_eq!(pick(&apps, "word").unwrap().1, 2, "exact beats contains");
         assert_eq!(pick(&apps, "NOTEPAD.exe").unwrap().1, 4, "one app listed twice");
+        assert_eq!(pick(&apps, "Firefox").unwrap().1, 5, "two entries, one name: the first");
         let many = pick(&apps, "pad").unwrap_err();
         assert!(many.contains("Notepad, WordPad"), "{many}");
         assert!(pick(&apps, "excel").unwrap_err().contains("no Start menu app"));
