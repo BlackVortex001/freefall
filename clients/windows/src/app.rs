@@ -85,26 +85,34 @@ pub enum Live {
 
 /// The Live voice model. It needs an OpenAI key: a ChatGPT plan has no voice.
 pub const LIVE_MODEL: &str = "openai-realtime:gpt-realtime-2.1";
-// shortcut: a trial, so it ends by itself after a few minutes or a dollar;
-// when Live stays, end it on silence and at the daily limit in Settings.
-pub const LIVE_MAX: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+/// Live ends by itself after this long without a word or a step.
+pub const LIVE_QUIET: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+/// The daily limit, as Settings offers it.
+pub const LIVE_MINUTES: [(u32, &str); 4] = [(10, "10 min"), (30, "30 min"), (60, "1 hour"), (120, "2 hours")];
+/// One conversation costs at most about this.
 pub const LIVE_MAX_USD: f64 = 1.0;
-pub const LIVE_CONSENT: &str = "Live voice (trial)\n\n\
+pub const LIVE_CONSENT: &str = "Live voice\n\n\
     While it is on, your microphone and your screen go to OpenAI all the time, not only when you ask something.\n\n\
     It is paid with your OpenAI API key, not with your ChatGPT plan: about $0.10 to $0.50 for 3 minutes. \
-    The cost shows while it runs. It ends by itself after 5 minutes, or at about $1.\n\n\
+    The cost shows while it runs. It ends by itself after 2 minutes of silence, at about $1, \
+    or at the daily limit in Settings. Mute closes the microphone; the screen is still sent.\n\n\
     It answers in writing. Start?";
 
-/// Why Live must end now, if it must.
-pub fn live_over(on_for: std::time::Duration, usd: f64) -> Option<String> {
+/// Why Live must end now, if it must: `quiet` since the last word or step,
+/// `left` of today's minutes.
+pub fn live_over(quiet: std::time::Duration, left: std::time::Duration, usd: f64) -> Option<String> {
     if usd >= LIVE_MAX_USD {
         Some(format!("Live ended: it reached ${LIVE_MAX_USD:.0}."))
-    } else if on_for >= LIVE_MAX {
-        Some("Live ended: the trial lasts 5 minutes.".into())
+    } else if left.is_zero() {
+        Some(LIVE_DAY_OVER.into())
+    } else if quiet >= LIVE_QUIET {
+        Some("Live ended: 2 minutes of silence.".into())
     } else {
         None
     }
 }
+
+pub const LIVE_DAY_OVER: &str = "Live voice reached its limit for today. You can change it in Settings.";
 
 /// Window -> worker thread.
 #[derive(Debug)]
@@ -118,10 +126,11 @@ pub enum ToWorker {
     Mode(Mode),
     /// PCM16, 24 kHz, mono, while the talk keys are held.
     Audio(Vec<u8>),
-    /// Start or end Live voice, and its microphone, which never becomes a
+    /// Start Live voice with what is left of today's minutes, or end it (None);
+    /// and its microphone, which never becomes a
     /// push to talk when Live ended meanwhile. Once the flag is set, what it
     /// recorded before is dropped, not sent.
-    Live(bool),
+    Live(Option<std::time::Duration>),
     LiveAudio(Vec<u8>, std::sync::Arc<std::sync::atomic::AtomicBool>),
     /// The talk keys were let go, with the pointer then.
     AudioEnd(Option<[f64; 2]>),
@@ -211,6 +220,10 @@ pub struct Settings {
     pub language: String,
     /// The person was told once that tasks now use their ChatGPT plan.
     pub plan_told: bool,
+    /// Live voice: minutes a day, and the seconds used on `live_day`.
+    pub live_minutes: u32,
+    pub live_day: String,
+    pub live_used: u64,
 }
 
 /// How fast the pointer crosses the screen in Drive.
@@ -289,6 +302,9 @@ impl Default for Settings {
             pointer: PointerSpeed::default(),
             language: String::new(),
             plan_told: false,
+            live_minutes: 30,
+            live_day: String::new(),
+            live_used: 0,
         }
     }
 }
@@ -304,6 +320,12 @@ impl Settings {
                 "drive_allowed" => s.drive_allowed = v == "true",
                 "private" => s.private = v.into(),
                 "plan_told" => s.plan_told = v == "true",
+                "live_minutes" => {
+                    let known = LIVE_MINUTES.iter().find(|m| m.0.to_string() == v);
+                    s.live_minutes = known.map_or(s.live_minutes, |m| m.0);
+                }
+                "live_day" => s.live_day = v.into(),
+                "live_used" => s.live_used = v.parse().unwrap_or(0),
                 "speak" => s.speak = v == "true",
                 "instructions" => s.instructions = unescaped(v),
                 "pointer" => {
@@ -323,7 +345,7 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\nplan_told={}\n",
+            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\nplan_told={}\nlive_minutes={}\nlive_day={}\nlive_used={}\n",
             self.model,
             self.mode.as_str(),
             self.drive_allowed,
@@ -333,8 +355,25 @@ impl Settings {
             escaped(&self.instructions),
             self.pointer,
             self.language,
-            self.plan_told
+            self.plan_told,
+            self.live_minutes,
+            self.live_day,
+            self.live_used
         )
+    }
+
+    /// What is left of the Live minutes on `day`.
+    pub fn live_left(&self, day: &str) -> std::time::Duration {
+        let used = if self.live_day == day { self.live_used } else { 0 };
+        std::time::Duration::from_secs((u64::from(self.live_minutes) * 60).saturating_sub(used))
+    }
+
+    /// Live voice ran for this long on `day`.
+    pub fn live_ran(&mut self, day: String, time: std::time::Duration) {
+        if self.live_day != day {
+            (self.live_day, self.live_used) = (day, 0);
+        }
+        self.live_used += time.as_secs_f64().ceil() as u64;
     }
 
     /// Who gets the screen, voice and app text for this model.
@@ -784,6 +823,9 @@ mod tests {
             instructions: "Use Firefox.\nmode=drive C:\\new".into(),
             pointer: PointerSpeed::Slow,
             language: "fr".into(),
+            live_minutes: 60,
+            live_day: "2026-12-22".into(),
+            live_used: 90,
             plan_told: true,
         };
         assert_eq!(Settings::parse(&s.format()), s);
@@ -929,9 +971,23 @@ mod tests {
     #[test]
     fn live_ends_by_itself_and_is_told_to_the_window() {
         use std::time::Duration;
-        assert_eq!(live_over(Duration::from_secs(60), 0.2), None);
-        assert!(live_over(LIVE_MAX, 0.0).is_some());
-        assert!(live_over(Duration::ZERO, LIVE_MAX_USD).is_some());
+        let minute = Duration::from_secs(60);
+        assert_eq!(live_over(minute, minute, 0.2), None);
+        assert!(live_over(LIVE_QUIET, minute, 0.0).is_some_and(|w| w.contains("silence")));
+        assert_eq!(
+            live_over(Duration::ZERO, Duration::ZERO, 0.0).as_deref(),
+            Some(LIVE_DAY_OVER)
+        );
+        assert!(live_over(Duration::ZERO, minute, LIVE_MAX_USD).is_some());
+
+        let mut s = Settings::default();
+        s.live_ran("2026-12-22".into(), minute * 29);
+        s = Settings::parse(&s.format());
+        assert_eq!(s.live_left("2026-12-22"), minute, "kept when Freefall restarts");
+        s.live_ran("2026-12-22".into(), minute * 2);
+        assert!(s.live_left("2026-12-22").is_zero());
+        assert_eq!(s.live_left("2026-12-23"), minute * 30, "a new day starts at zero");
+        assert_eq!(Settings::parse("live_minutes=99999").live_minutes, 30);
         let told = |kind: &str, data: serde_json::Value| {
             let text = serde_json::json!({"v": 1, "id": "1", "session": "s", "type": kind, "ts": 0.0, "data": data});
             describe(&BrainEvent::parse(&text.to_string()).unwrap())

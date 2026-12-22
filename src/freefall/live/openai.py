@@ -67,6 +67,7 @@ class OpenAIRealtimeBackend:
         silence_ms: int = 300,
         speak: bool = False,
         transcribe: str | None = "gpt-4o-mini-transcribe",
+        language: str = "",
     ):
         if not api_key:
             raise ProviderError(f"no {self.vendor} API key")
@@ -77,6 +78,7 @@ class OpenAIRealtimeBackend:
         self.silence_ms = silence_ms
         self.speak = speak
         self.transcribe = transcribe
+        self.language = language  # ISO 639-1; "" detects it
         self._ws = None
         self._cm = None
         self._lock = asyncio.Lock()
@@ -105,6 +107,8 @@ class OpenAIRealtimeBackend:
         }
         if self.transcribe:
             audio_in["transcription"] = {"model": self.transcribe}
+            if self.language:
+                audio_in["transcription"]["language"] = self.language
         session: dict[str, Any] = {
             "type": "realtime",
             "instructions": system,
@@ -262,5 +266,6 @@ def create(model: str, config, **kw) -> OpenAIRealtimeBackend:
         model or "gpt-realtime-2.1",
         api_key=config.api_key("openai"),
         base_url=config.base_url("openai") or "https://api.openai.com/v1",
+        language=config.stt_language,
         **kw,
     )

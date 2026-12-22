@@ -195,6 +195,30 @@ def test_openai_session_update_has_tools_and_vad():
     assert b.prefers_crops and b.max_fps <= 1
 
 
+def test_live_is_told_the_language_and_how_to_open_apps(monkeypatch):
+    async def prompt(mode, language="fr", capabilities=("open",)):
+        s, _ = local_session()
+        s.local, s.platform, s.mode, s.capabilities = False, "windows", mode, set(capabilities)
+        s.cfg.stt_language = language
+        backend = FakeLiveBackend()
+        backend.connect = AsyncMock()
+        monkeypatch.setattr("freefall.live.make_backend", lambda *a, **k: backend)
+        await s.live_start()
+        await s.live_stop()
+        return backend.connect.await_args.args[0]
+
+    drive = asyncio.run(prompt("drive"))
+    assert "Always answer in French" in drive and 'act line open "Name"' in drive and "Dry-run mode" not in drive
+    dry = asyncio.run(prompt("dry-run", language=""))
+    assert "the user's language" in dry and 'open "Name"' not in dry and "Dry-run mode" in dry
+    assert 'open "Name"' not in asyncio.run(prompt("drive", capabilities=()))
+
+
+def test_openai_transcribes_in_the_chosen_language():
+    heard = [OpenAIRealtimeBackend(api_key="k", language=l).session_update("", [])["session"] for l in ("fr", "")]
+    assert [s["audio"]["input"]["transcription"].get("language") for s in heard] == ["fr", None]
+
+
 def test_openai_dispatches_only_completed_function_calls():
     def call(call_id, status):
         fields = dict(call_id=call_id, name="say", arguments='{"text":"hello"}')

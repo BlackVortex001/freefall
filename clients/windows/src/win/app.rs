@@ -35,6 +35,7 @@ use windows::Win32::Security::Credentials::{
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::RichEdit::{
@@ -89,6 +90,8 @@ const ID_POINTER: i32 = 131;
 const ID_INSTRUCTIONS: i32 = 132;
 const ID_PLAN: i32 = 133;
 const ID_LIVE: i32 = 134;
+const ID_MUTE: i32 = 135;
+const ID_LIVE_MINUTES: i32 = 136;
 /// The mode buttons, in the order of MODES.
 const ID_MODES: i32 = 120;
 const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
@@ -133,6 +136,8 @@ struct Ui {
     talking: Option<Arc<AtomicBool>>,
     /// The microphone of Live voice, while it is on.
     live_mic: Option<Arc<AtomicBool>>,
+    /// Since when Live voice runs, for the daily limit.
+    live_since: Option<Instant>,
     /// The last window in front that was not Freefall's.
     front: Option<isize>,
     /// Text to speak, or None to stop speaking.
@@ -429,8 +434,9 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         }));
         Ok(c)
     };
-    // Live voice, from when it is asked for: since when, and dollars so far.
-    let mut live: Option<(Instant, f64)> = None;
+    // Live voice, from when it is asked for: the last word or step, dollars
+    // so far, and when today's minutes end.
+    let mut live: Option<(Instant, f64, Instant)> = None;
     let live_off = |why: Option<String>| ui(ToUi::Live(app::Live::Off(why)));
     loop {
         if client.is_none() && live.take().is_some() {
@@ -523,7 +529,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                     }
                 }
             }
-            Some(ToWorker::Live(true)) => {
+            Some(ToWorker::Live(Some(left))) => {
                 let started = match start(&mut client, &mut brain, &mut bound) {
                     Some(e) => Err(e),
                     None => client
@@ -531,11 +537,11 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                         .map_or(Ok(()), |c| c.capture_once().and_then(|_| c.live_start(app::LIVE_MODEL))),
                 };
                 match started {
-                    Ok(()) => live = Some((Instant::now(), 0.0)),
+                    Ok(()) => live = Some((Instant::now(), 0.0, Instant::now() + left)),
                     Err(e) => live_off(Some(e)),
                 }
             }
-            Some(ToWorker::Live(false)) => {
+            Some(ToWorker::Live(None)) => {
                 // The brain's live.state off says so too; now it is certain.
                 live = None;
                 live_off(client.as_mut().and_then(|c| c.live_stop().err()));
@@ -635,13 +641,22 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                         }
                         continue;
                     }
-                    BrainEvent::LiveState(l) => live = l.on.then(|| (Instant::now(), 0.0)),
+                    BrainEvent::LiveState(l) if !l.on => live = None,
                     BrainEvent::LiveUsage(u) => {
-                        if let Some((_, usd)) = live.as_mut() {
+                        if let Some((_, usd, _)) = live.as_mut() {
                             *usd = u.cost_usd;
                         }
                     }
                     _ => {}
+                }
+                let busy = match &event {
+                    BrainEvent::LiveState(_) => true,
+                    BrainEvent::LiveTranscript(t) => !t.text.trim().is_empty(),
+                    BrainEvent::Label(l) => matches!(l.label.as_str(), "Thinking" | "Working"),
+                    _ => false,
+                };
+                if busy && let Some((heard, ..)) = live.as_mut() {
+                    *heard = Instant::now();
                 }
                 if let Some(u) = app::describe(&event) {
                     ui(app::timed(u, began.elapsed()));
@@ -665,7 +680,10 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             told = c.held();
             ui(ToUi::Held(told));
         }
-        if let Some(why) = live.and_then(|(since, usd)| app::live_over(since.elapsed(), usd)) {
+        if let Some(why) = live.and_then(|(heard, usd, ends)| {
+            let left = ends.saturating_duration_since(Instant::now());
+            app::live_over(heard.elapsed(), left, usd)
+        }) {
             live = None;
             // A stop that cannot be sent: closing the session ends it too.
             if client.as_mut().is_some_and(|c| c.live_stop().is_err()) {
@@ -848,7 +866,7 @@ fn talk_start(ui: &mut Ui, click: bool) {
 fn live_clicked(ui: &mut Ui) {
     if ui.pill.live().is_some() {
         live_ended(ui, None); // the microphone stops now, whatever the brain does
-        let _ = ui.worker.send(ToWorker::Live(false));
+        let _ = ui.worker.send(ToWorker::Live(None));
         return;
     }
     if ui.talking.is_some() {
@@ -859,6 +877,10 @@ fn live_clicked(ui: &mut Ui) {
             ui.main,
             "Live voice needs an OpenAI API key: a ChatGPT plan has no voice. Add the key in Settings.",
         );
+    }
+    let left = ui.settings.live_left(&today());
+    if left.is_zero() {
+        return append_history(ui.main, app::LIVE_DAY_OVER);
     }
     note_front(ui);
     if message_box(ui.main, app::LIVE_CONSENT, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
@@ -874,7 +896,7 @@ fn live_clicked(ui: &mut Ui) {
     }
     show_pill(ui);
     let _ = ui.worker.send(ToWorker::Target(ui.front));
-    if ui.worker.send(ToWorker::Live(true)).is_err() {
+    if ui.worker.send(ToWorker::Live(Some(left))).is_err() {
         live_ended(ui, Some(NO_WORKER.into()));
     }
 }
@@ -883,10 +905,11 @@ fn live_clicked(ui: &mut Ui) {
 fn live_began(ui: &mut Ui) {
     if ui.pill.live().is_none() {
         // Ended before it was ready: it must not run unseen.
-        let _ = ui.worker.send(ToWorker::Live(false));
+        let _ = ui.worker.send(ToWorker::Live(None));
         return;
     }
-    if ui.live_mic.is_some() {
+    ui.live_since.get_or_insert_with(Instant::now);
+    if ui.live_mic.is_some() || ui.pill.muted() {
         return;
     }
     let stop = Arc::new(AtomicBool::new(false));
@@ -896,15 +919,45 @@ fn live_began(ui: &mut Ui) {
         if let Err(e) = record(flag.clone(), sink.clone(), kind) {
             let why = format!("{e}. Check Settings > Privacy > Microphone.");
             report(ToUi::Live(app::Live::Off(Some(why))));
-            let _ = sink.send(ToWorker::Live(false));
+            let _ = sink.send(ToWorker::Live(None));
         }
     });
     ui.live_mic = Some(stop);
 }
 
+/// Close the microphone of Live voice, or open it again.
+fn mute_clicked(ui: &mut Ui) {
+    if ui.live_since.is_none() {
+        return; // not on yet
+    }
+    let off = !ui.pill.muted();
+    ui.pill.mute(off);
+    if off {
+        if let Some(stop) = ui.live_mic.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        // A second of silence, so that words cut short still get their answer.
+        let _ = ui.worker.send(ToWorker::LiveAudio(vec![0; 48_000], Arc::default()));
+    } else {
+        live_began(ui);
+    }
+    show_pill(ui);
+}
+
+/// The date here, for the daily limit of Live voice.
+fn today() -> String {
+    // SAFETY: a plain read.
+    let t = unsafe { GetLocalTime() };
+    format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
 fn live_ended(ui: &mut Ui, why: Option<String>) {
     if let Some(stop) = ui.live_mic.take() {
         stop.store(true, Ordering::Relaxed);
+    }
+    if let Some(since) = ui.live_since.take() {
+        ui.settings.live_ran(today(), since.elapsed());
+        save_settings(&ui.settings);
     }
     let Some(usd) = ui.pill.live() else { return };
     ui.pill.set_live(false);
@@ -1270,12 +1323,15 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
         let style = CBS_DROPDOWNLIST as u32 | WS_TABSTOP.0 | WS_VSCROLL.0;
         control(h, w!("COMBOBOX"), "", style, Default::default(), r, id)
     };
-    page.push(label("Language you speak", [26, 354, 168, 18], 0));
-    let languages = list([26, 372, 168, 200], ID_LANGUAGE);
+    page.push(label("You speak", [26, 354, 108, 18], 0));
+    let languages = list([26, 372, 108, 200], ID_LANGUAGE);
     page.push(languages);
-    page.push(label("Pointer speed in Drive", [206, 354, 168, 18], 0));
-    let speeds = list([206, 372, 168, 200], ID_POINTER);
+    page.push(label("Pointer in Drive", [146, 354, 108, 18], 0));
+    let speeds = list([146, 372, 108, 200], ID_POINTER);
     page.push(speeds);
+    page.push(label("Live, per day", [266, 354, 108, 18], 0));
+    let minutes = list([266, 372, 108, 200], ID_LIVE_MINUTES);
+    page.push(minutes);
     page.push(label("", [26, 401, 348, 18], ID_VOICE));
     page.push(label("Your instructions, for every task", [26, 426, 348, 18], 0));
     let instructions = control(
@@ -1299,6 +1355,7 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     };
     app::LANGUAGES.iter().for_each(|l| add(languages, l.1));
     app::POINTER_SPEEDS.iter().for_each(|p| add(speeds, p.1));
+    app::LIVE_MINUTES.iter().for_each(|m| add(minutes, m.1));
     app::MODELS.iter().for_each(|m| add(models, m));
     // SAFETY: controls of ours; the strings are copied.
     unsafe {
@@ -1340,7 +1397,8 @@ fn show_page(ui: &mut Ui, settings: bool) {
         }
         let language = app::LANGUAGES.iter().position(|l| l.0 == s.language);
         let speed = app::POINTER_SPEEDS.iter().position(|p| p.0 == s.pointer);
-        for (id, at) in [(ID_LANGUAGE, language), (ID_POINTER, speed)] {
+        let minutes = app::LIVE_MINUTES.iter().position(|m| m.0 == s.live_minutes);
+        for (id, at) in [(ID_LANGUAGE, language), (ID_POINTER, speed), (ID_LIVE_MINUTES, minutes)] {
             // SAFETY: a list of ours.
             unsafe { SendMessageW(item(ui.main, id), CB_SETCURSEL, Some(WPARAM(at.unwrap_or(0))), None) };
         }
@@ -1567,6 +1625,7 @@ fn refresh_home(ui: &Ui) {
     set_text(ui.main, ID_FOOT, &format!("{model} · Esc twice stops"));
     let live = if ui.pill.live().is_some() { "End Live" } else { "Live" };
     set_text(ui.main, ID_LIVE, live);
+    set_text(ui.pill_window, ID_MUTE, if ui.pill.muted() { "Unmute" } else { "Mute" });
     let busy = ui.pill.busy();
     if !on_settings(ui.main) {
         // SAFETY: our own buttons.
@@ -1606,6 +1665,7 @@ fn save_from_window(ui: &mut Ui) {
             },
         }
     }
+    live_ended(ui, None); // its minutes count in what is saved below
     let mut s = ui.settings.clone();
     s.model = if model.is_empty() {
         app::DEMO_MODEL.into()
@@ -1627,13 +1687,15 @@ fn save_from_window(ui: &mut Ui) {
     if let Some(p) = app::POINTER_SPEEDS.get(chosen(ID_POINTER)) {
         s.pointer = p.0;
     }
+    if let Some(m) = app::LIVE_MINUTES.get(chosen(ID_LIVE_MINUTES)) {
+        s.live_minutes = m.0;
+    }
     s.instructions = get_text(ui.main, ID_INSTRUCTIONS).replace('\r', "").trim().into();
     if !drive && s.mode == Mode::Drive {
         s.mode = Mode::DryRun;
     }
     save_settings(&s);
     ui.settings = s.clone();
-    live_ended(ui, None);
     let _ = ui.worker.send(ToWorker::Reconfigure(s));
     append_history(ui.main, "Saved. The next ask uses these settings.");
     show_page(ui, false);
@@ -1686,6 +1748,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             }
         }
         ID_LIVE if code == BN_CLICKED => live_clicked(ui),
+        ID_MUTE if code == BN_CLICKED => mute_clicked(ui),
         ID_STOP => {
             draw_ink(ui, app::Ink::Clear);
             answer_confirm(ui, false); // the worker waits for it before it can stop
@@ -1859,7 +1922,8 @@ fn show_pill(ui: &mut Ui) -> bool {
             Phase::Confirm => &[(ID_CANCEL, 76), (ID_NOW, 64)],
             Phase::Listening { click: true } => &[(ID_TALK_SEND, 64)],
             Phase::Held if ui.pill.waits() => &[(ID_STOP, 64), (ID_RESUME, 84)],
-            Phase::Live => &[(ID_LIVE, 84)],
+            Phase::Live => &[(ID_MUTE, 76), (ID_LIVE, 84)],
+            Phase::Working if ui.pill.live().is_some() => &[(ID_MUTE, 76), (ID_CORRECT, 80)],
             Phase::Working | Phase::Held => &[(ID_CORRECT, 80)],
             _ => &[],
         };
@@ -1961,6 +2025,7 @@ fn show_pill(ui: &mut Ui) -> bool {
             ID_TALK_SEND,
             ID_LIVE,
             ID_CORRECT,
+            ID_MUTE,
             ID_RESUME,
             ID_STOP,
         ] {
@@ -2139,7 +2204,7 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let d = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
             let kind = if matches!(
                 d.CtlID as i32,
-                ID_CANCEL | ID_ALLOW_TASK | ID_CORRECT | ID_STOP | ID_LIVE
+                ID_CANCEL | ID_ALLOW_TASK | ID_CORRECT | ID_STOP | ID_LIVE | ID_MUTE
             ) {
                 Kind::Dark
             } else {
@@ -2172,7 +2237,7 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                     answer_confirm(ui, true);
                 }
-                ID_TALK_SEND | ID_STOP | ID_LIVE => on_command(ui, id, code),
+                ID_TALK_SEND | ID_STOP | ID_LIVE | ID_MUTE => on_command(ui, id, code),
                 ID_CORRECT => correct(ui),
                 // Enter in the field is ID_SEND.
                 ID_RESUME | ID_SEND if ui.pill.waits() => resume(ui),
@@ -2482,6 +2547,7 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_DESTROY => {
             with_ui(|ui| {
+                live_ended(ui, None);
                 let _ = ui.worker.send(ToWorker::Quit);
                 answer_confirm(ui, false);
             });
@@ -2783,6 +2849,7 @@ fn create_windows() -> Result<Windows, String> {
         (ID_NOW, "Now"),
         (ID_TALK_SEND, "Send"),
         (ID_LIVE, "End Live"),
+        (ID_MUTE, "Mute"),
         (ID_CORRECT, "Correct"),
         (ID_STOP, "Stop"),
         (ID_RESUME, "Resume"),
@@ -2872,6 +2939,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         plan_stdin: None,
         talking: None,
         live_mic: None,
+        live_since: None,
         front: None,
         voice,
         post: Arc::new(|_| {}),
@@ -2936,6 +3004,9 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     ui.pill.on(&ToUi::Live(app::Live::Cost(0.04, None)));
     show_pill(&mut ui);
     shoot("5c-pill-live", w.pill, 12)?;
+    ui.pill.mute(true);
+    show_pill(&mut ui);
+    shoot("5d-pill-live-muted", w.pill, 12)?;
     ui.pill.set_live(false);
     ui.pill.work("Open Notepad and type hello", "Thinking");
     show_pill(&mut ui);
@@ -3112,6 +3183,7 @@ fn run_inner() -> Result<(), String> {
             plan_stdin: None,
             talking: None,
             live_mic: None,
+            live_since: None,
             front: None,
             voice: voice_tx,
             post: poster,

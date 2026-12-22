@@ -54,6 +54,31 @@ Tools:
 
 If a tool fails, fix it or tell the user in a few words. If the user corrects you, follow the correction. Spelled letters ("J E V") mean that exact word."""
 
+
+def live_prompt(*, language: str = "", opens: bool = False, dry_run: bool = False) -> str:
+    """LIVE_PROMPT plus what depends on the session: the language the user
+    speaks ("" when not chosen), whether the client runs `open`, and Dry-run."""
+    reply = f"The user speaks {language}. Always answer in {language}" if language else "Answer in the user's language"
+    parts = [
+        LIVE_PROMPT,
+        f"{reply}, whatever the language of the screen or of these instructions.",
+        "Asked to do something in an app (a calculation in the calculator), do it there: "
+        "never only say the answer, and never ask the user to do a step you can do.",
+    ]
+    if opens:
+        parts.append(
+            'To open or switch to an app, always use the act line open "Name", with the name the user says '
+            '(open "Calculatrice"); never look for it in Start, Search, the Dock or the taskbar. '
+            'open "https://..." opens a web page. Then look at the new screen before the next act.'
+        )
+    if dry_run:
+        parts.append(
+            "This is Dry-run mode: act lines are only checked, nothing really happens. "
+            "Say in a few words what you would do and that Drive mode does it for real."
+        )
+    return "\n\n".join(parts)
+
+
 ACT_LINE_LIMIT = 12
 OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 # Agent voice counts as still playing this long after its estimated end:
@@ -264,8 +289,10 @@ class LiveAgent:
         busy_hold_s: float = 4.0,
         burst_s: float = 2.0,
         speak: bool = False,
+        prompt: str = LIVE_PROMPT,
     ):
         self.s = session
+        self.prompt = prompt
         self.backend = backend
         self.resolver = resolver
         self.decider = decider
@@ -316,7 +343,7 @@ class LiveAgent:
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(LIVE_PROMPT, TOOLS)
+        await self.backend.connect(self.prompt, TOOLS)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),

@@ -20,7 +20,7 @@ from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
 from ..audio.early import EarlyTranscriber, early_enabled
-from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, make_stt, voice_stays_local
+from ..audio.stt import AudioTooLong, MissingSTTKey, SpeechOff, language_name, make_stt, voice_stays_local
 from ..audio.utterance import clean_transcript, heard_speech, is_stop
 from ..brain import BrainConfig
 from ..brain.loop import REFUSED_STUCK
@@ -1557,7 +1557,7 @@ class Session:
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
     async def live_start(self, provider=None, speak=False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, make_backend
+        from ..live import LiveAgent, ProviderGrounder, Resolver, fallbacks, live_prompt, make_backend
 
         if self.live is not None or self.guard_tripped():
             return
@@ -1614,7 +1614,14 @@ class Session:
                 decider = get_decider(cfg.decider, cfg)
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak)
+                mac = resolve_platform(self.platform) == "macos"
+                prompt = live_prompt(
+                    language=language_name(cfg.stt_language),
+                    opens=not self.local if mac else self.opens_off_mac(self.mode),
+                    # The macOS app can change mode while Live is on; the others end it.
+                    dry_run=not mac and self.mode == "dry-run",
+                )
+                agent = LiveAgent(self, backend, resolver, decider, speak=speak, prompt=prompt)
                 await agent.start()
                 break
             except Exception as exc:

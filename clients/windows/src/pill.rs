@@ -39,14 +39,15 @@ pub struct Pill {
     line: Option<String>,
     /// The task is on hold (`ToUi::Held`), whatever shows now.
     held: Option<bool>,
-    /// Live voice, from the click that starts it: the last words, and dollars.
-    live: Option<(String, f64)>,
+    /// Live voice, from the click that starts it: the last words, dollars,
+    /// and whether the microphone is off for now.
+    live: Option<(String, f64, bool)>,
 }
 
 impl Pill {
     /// Live voice starts, or ended.
     pub fn set_live(&mut self, on: bool) {
-        self.live = on.then(|| ("Live: connecting…".into(), 0.0));
+        self.live = on.then(|| ("Live: connecting…".into(), 0.0, false));
         if matches!(self.phase, Phase::Hidden | Phase::Live | Phase::Done { .. }) {
             self.phase = self.rest();
         }
@@ -54,7 +55,17 @@ impl Pill {
 
     /// What Live has cost so far, while it is on.
     pub fn live(&self) -> Option<f64> {
-        self.live.as_ref().map(|(_, usd)| *usd)
+        self.live.as_ref().map(|l| l.1)
+    }
+
+    pub fn muted(&self) -> bool {
+        self.live.as_ref().is_some_and(|l| l.2)
+    }
+
+    pub fn mute(&mut self, off: bool) {
+        if let Some(l) = self.live.as_mut() {
+            l.2 = off;
+        }
     }
 
     fn rest(&self) -> Phase {
@@ -140,7 +151,7 @@ impl Pill {
                 (p, _) => p,
             };
         }
-        if let (ToUi::Live(news), Some((words, usd))) = (m, self.live.as_mut()) {
+        if let (ToUi::Live(news), Some((words, usd, _))) = (m, self.live.as_mut()) {
             match news {
                 Live::On => *words = "Live: speak when you want".into(),
                 Live::Text { text, .. } if !text.trim().is_empty() => *words = text.clone(),
@@ -201,17 +212,23 @@ impl Pill {
 
     /// The main text, and the quieter one after it.
     pub fn text(&self) -> (String, String) {
-        let mic = if self.live.is_some() { "mic on" } else { "" };
+        let mic = match self.live {
+            Some((.., true)) => "mic off",
+            Some(_) => "mic on",
+            None => "",
+        };
         let (main, hint) = match self.phase {
             Phase::Hidden => ("", ""),
             Phase::Confirm => ("", mic),
             Phase::Live => {
-                let (words, usd) = self.live.as_ref().map_or(("", 0.0), |(w, u)| (w.as_str(), *u));
-                return (cut(words, MAX_CHARS), format!("mic on · ${usd:.2}"));
+                let (words, usd) = self.live.as_ref().map_or(("", 0.0), |(w, u, _)| (w.as_str(), *u));
+                return (cut(words, MAX_CHARS), format!("{mic} · ${usd:.2}"));
             }
             Phase::Listening { click: false } => ("Listening…", "let go of the keys to send"),
             Phase::Listening { click: true } => ("Listening…", ""),
-            Phase::Working if self.live.is_some() => (self.step.as_str(), "mic on · Esc twice stops"),
+            Phase::Working if self.live.is_some() => {
+                return (cut(&self.step, MAX_CHARS), format!("{mic} · Esc twice stops"));
+            }
             Phase::Working if self.task.is_empty() => (self.step.as_str(), "Esc twice stops"),
             Phase::Working => return (cut(&self.task, 60), format!("{} · Esc twice stops", self.step)),
             Phase::Held => match &self.line {
@@ -308,6 +325,10 @@ mod tests {
         p.on(&ToUi::Status("Working".into()));
         assert_eq!(p.phase, Phase::Working);
         assert!(p.text().1.contains("mic on"), "never hidden that it listens");
+        p.mute(true);
+        p.work("", "Working");
+        assert!(p.muted() && p.text().1.contains("mic off"), "a new step keeps it muted");
+        p.mute(false);
         p.ask();
         assert_eq!(p.text().1, "mic on");
         p.answered();
