@@ -28,6 +28,9 @@ PRICES: dict[str, dict[str, float]] = {
     "gemini-3.1-flash-lite": dict(in_text=0.25, in_audio=0.50, in_image=0.25, out_text=1.50, out_audio=1.50),
     "gpt-6-luna": dict(in_text=0.10, in_audio=0.10, in_image=0.10, out_text=0.50, out_audio=0.50),
 }
+# $ per 1M input tokens the provider had cached (2026-12-22). A model that is
+# not here is counted at the full price, so its cost reads high, never low.
+CACHED: dict[str, dict[str, float]] = {"gpt-realtime-2.1": dict(in_text=0.40, in_audio=0.40, in_image=0.50)}
 # $ per session minute for models billed by time (paid tier, 2026-12-17):
 # gemini-live-duplex-1 is $0.09 audio + $0.015 for 1 fps video.
 PER_MINUTE: dict[str, float] = {"gemini-live-duplex-1": 0.105}
@@ -44,6 +47,10 @@ class Usage:
     in_image: int = 0
     out_text: int = 0
     out_audio: int = 0
+    # The part of in_* the provider had cached: billed less, not extra tokens.
+    cached_text: int = 0
+    cached_audio: int = 0
+    cached_image: int = 0
 
     def add(self, other: "Usage") -> None:
         for k in self.__dataclass_fields__:
@@ -53,10 +60,13 @@ class Usage:
         p = PRICES.get(model)
         if p is None:
             return 0.0
-        return sum(getattr(self, k) * p[k] for k in p) / 1e6
+        saved = sum(
+            getattr(self, k.replace("in_", "cached_")) * (p[k] - price) for k, price in CACHED.get(model, {}).items()
+        )
+        return (sum(getattr(self, k) * p[k] for k in p) - saved) / 1e6
 
     def total(self) -> int:
-        return sum(getattr(self, k) for k in self.__dataclass_fields__)
+        return sum(getattr(self, k) for k in self.__dataclass_fields__ if not k.startswith("cached_"))
 
 
 @dataclass

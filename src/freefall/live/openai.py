@@ -29,12 +29,16 @@ from .base import LiveEvent, Usage
 def usage_from(u: dict[str, Any]) -> Usage:
     i = u.get("input_token_details") or {}
     o = u.get("output_token_details") or {}
+    c = i.get("cached_tokens_details") or {}
     out = Usage(
         in_text=int(i.get("text_tokens") or 0),
         in_audio=int(i.get("audio_tokens") or 0),
         in_image=int(i.get("image_tokens") or 0),
         out_text=int(o.get("text_tokens") or 0),
         out_audio=int(o.get("audio_tokens") or 0),
+        cached_text=int(c.get("text_tokens") or 0),
+        cached_audio=int(c.get("audio_tokens") or 0),
+        cached_image=int(c.get("image_tokens") or 0),
     )
     if not i and u.get("input_tokens"):
         out.in_text = int(u["input_tokens"])
@@ -82,6 +86,9 @@ class OpenAIRealtimeBackend:
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
+        # A tool answered while a reply was still being made: Realtime refuses
+        # a second reply then, so it is asked for when that one ends.
+        self._reply_owed = False
 
     def url(self) -> str:
         return self.base_url.replace("https://", "wss://", 1) + "/realtime?" + urlencode({"model": self.model})
@@ -124,6 +131,7 @@ class OpenAIRealtimeBackend:
         await self._send(self.session_update(system, tools))
         self._images.clear()
         self._crops_since_full = 0
+        self._reply_owed = False
         self.prefers_crops = False  # no full screen in the new conversation yet
 
     async def _send(self, payload: dict) -> None:
@@ -222,13 +230,22 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("tool_call", call_id=ev.get("call_id", ""), name=ev.get("name", ""), args=args)
             elif kind == "response.done":
                 resp = ev.get("response") or {}
+                owed, self._reply_owed = self._reply_owed, False
                 if resp.get("status") == "cancelled":
-                    yield LiveEvent("interrupted")
+                    yield LiveEvent("interrupted")  # the user talks: their turn gets the reply
+                elif owed:
+                    await self._send({"type": "response.create"})
+                if resp.get("status") == "failed":  # out of credit, over a rate limit
+                    err = (resp.get("status_details") or {}).get("error") or {}
+                    yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "the reply failed"))
                 if resp.get("usage"):
                     yield LiveEvent("usage", usage=usage_from(resp["usage"]))
                 yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
+                if err.get("code") == "conversation_already_has_active_response":
+                    self._reply_owed = True
+                    continue
                 yield LiveEvent("error", text=str(err.get("code") or err.get("message") or "error"))
 
     async def close(self) -> None:

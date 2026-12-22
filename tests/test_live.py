@@ -87,6 +87,11 @@ def test_usage_cost():
     )
     assert (o.in_audio, o.in_image, o.out_text) == (10, 5, 3)
     assert Usage().cost("unknown-model") == 0.0
+    # Cached tokens are part of the input ones, at their own price.
+    details = {"text_tokens": 1_000_000, "audio_tokens": 1_000_000, "image_tokens": 0}
+    c = oa_usage({"input_token_details": {**details, "cached_tokens_details": {"text_tokens": 1_000_000}}})
+    assert c.cost("gpt-realtime-2.1") == pytest.approx(0.40 + 32)
+    assert c.total() == 2_000_000
 
 
 class StubGeminiSession:
@@ -215,6 +220,40 @@ def test_openai_dispatches_only_completed_function_calls():
         assert await anext(events) == LiveEvent("turn_complete")
 
     asyncio.run(run())
+
+
+def test_openai_reports_a_failed_reply_and_asks_again_for_a_refused_one():
+    failed = {"status": "failed", "status_details": {"error": {"code": "insufficient_quota"}}}
+    messages = [
+        {"type": "error", "error": {"code": "conversation_already_has_active_response"}},
+        {"type": "response.done", "response": {"status": "completed"}},
+        {"type": "response.done", "response": failed},
+    ]
+
+    async def run():
+        b = OpenAIRealtimeBackend(api_key="k")
+        b._ws = Mock(recv=AsyncMock(side_effect=map(json.dumps, messages)), send=AsyncMock())
+        events = b.events()
+        assert await anext(events) == LiveEvent("turn_complete")
+        assert [json.loads(c.args[0])["type"] for c in b._ws.send.await_args_list] == ["response.create"]
+        assert await anext(events) == LiveEvent("error", text="insufficient_quota")
+
+    asyncio.run(run())
+
+
+def test_live_tells_its_cost_and_what_was_refused():
+    async def run():
+        session = Mock(emit=AsyncMock(), clock=Mock(now=Mock(return_value=60.0)))
+        agent = LiveAgent(session, OpenAIRealtimeBackend(api_key="k", model="gpt-realtime-2.1"), None, None)
+        agent.metrics.started_t = 0.0
+        agent.metrics.audio_s = 60.0
+        await agent._on_event(LiveEvent("usage", usage=Usage(in_audio=1000)))
+        await agent._on_event(LiveEvent("error", text="insufficient_quota"))
+        return [c for c in session.emit.await_args_list if c.args[0] == "live.usage"]
+
+    told, refused = asyncio.run(run())
+    assert told.kwargs == {"cost_usd": pytest.approx(0.032 + 0.003)}
+    assert refused.kwargs["error"] == "insufficient_quota"
 
 
 def test_qwen_dispatches_on_arguments_done():

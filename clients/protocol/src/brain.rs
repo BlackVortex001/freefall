@@ -607,6 +607,15 @@ pub struct LiveActivity {
     pub interrupted: Option<bool>,
 }
 
+/// What the live session has cost so far, and what the provider refused.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LiveUsage {
+    pub cost_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// One brain envelope as JSON text: brain frames always carry id, session and ts.
 pub fn encode_brain(kind: &str, id: &str, session: &str, ts: f64, data: &impl Serialize) -> Result<String, String> {
     if !BRAIN_TO_CLIENT.contains(&kind) {

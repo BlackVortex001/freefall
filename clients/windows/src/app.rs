@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 
 use freefall_client_core::lines::{self, Line};
 use freefall_client_core::plan::Mapping;
+use freefall_client_core::protocol::brain::Speaker;
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
 pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
@@ -64,8 +65,45 @@ pub enum ToUi {
     Idle,
     /// Guide mode ink to draw (global physical pixels), or `Ink::Clear`.
     Ink(Ink),
+    Live(Live),
     /// `freefall chatgpt <action>` ended: the sign-in now, or why it failed.
     Plan(&'static str, Result<Plan, String>),
+}
+
+/// News of Live voice.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Live {
+    /// The model listens: the microphone may start.
+    On,
+    /// It ended, by itself when there is a reason.
+    Off(Option<String>),
+    /// What was said so far, by the person or by Freefall.
+    Text { mine: bool, text: String, done: bool },
+    /// Dollars so far, and what the provider refused.
+    Cost(f64, Option<String>),
+}
+
+/// The Live voice model. It needs an OpenAI key: a ChatGPT plan has no voice.
+pub const LIVE_MODEL: &str = "openai-realtime:gpt-realtime-2.1";
+// shortcut: a trial, so it ends by itself after a few minutes or a dollar;
+// when Live stays, end it on silence and at the daily limit in Settings.
+pub const LIVE_MAX: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+pub const LIVE_MAX_USD: f64 = 1.0;
+pub const LIVE_CONSENT: &str = "Live voice (trial)\n\n\
+    While it is on, your microphone and your screen go to OpenAI all the time, not only when you ask something.\n\n\
+    It is paid with your OpenAI API key, not with your ChatGPT plan: about $0.10 to $0.50 for 3 minutes. \
+    The cost shows while it runs. It ends by itself after 5 minutes, or at about $1.\n\n\
+    It answers in writing. Start?";
+
+/// Why Live must end now, if it must.
+pub fn live_over(on_for: std::time::Duration, usd: f64) -> Option<String> {
+    if usd >= LIVE_MAX_USD {
+        Some(format!("Live ended: it reached ${LIVE_MAX_USD:.0}."))
+    } else if on_for >= LIVE_MAX {
+        Some("Live ended: the trial lasts 5 minutes.".into())
+    } else {
+        None
+    }
 }
 
 /// Window -> worker thread.
@@ -80,6 +118,10 @@ pub enum ToWorker {
     Mode(Mode),
     /// PCM16, 24 kHz, mono, while the talk keys are held.
     Audio(Vec<u8>),
+    /// Start or end Live voice, and its microphone, which never becomes a
+    /// push to talk when Live ended meanwhile.
+    Live(bool),
+    LiveAudio(Vec<u8>),
     /// The talk keys were let go, with the pointer then.
     AudioEnd(Option<[f64; 2]>),
     /// Saved settings changed: a new session (and brain) on the next ask.
@@ -452,6 +494,14 @@ pub fn describe(event: &BrainEvent) -> Option<ToUi> {
             "stopped" => Some(ToUi::Line(format!("Stopped: {}", t.title))),
             _ => None,
         },
+        BrainEvent::LiveState(l) if l.on => Some(ToUi::Live(Live::On)),
+        BrainEvent::LiveState(l) => Some(ToUi::Live(Live::Off(l.error.clone()))),
+        BrainEvent::LiveTranscript(t) => Some(ToUi::Live(Live::Text {
+            mine: t.role == Speaker::User,
+            text: t.text.clone(),
+            done: t.is_final == Some(true),
+        })),
+        BrainEvent::LiveUsage(u) => Some(ToUi::Live(Live::Cost(u.cost_usd, u.error.clone()))),
         _ => None,
     }
 }
@@ -873,5 +923,26 @@ mod tests {
             "the app default: it acts only once the person picks a mode that does"
         );
         assert_eq!(Settings::default().mode, Mode::DryRun);
+    }
+
+    #[test]
+    fn live_ends_by_itself_and_is_told_to_the_window() {
+        use std::time::Duration;
+        assert_eq!(live_over(Duration::from_secs(60), 0.2), None);
+        assert!(live_over(LIVE_MAX, 0.0).is_some());
+        assert!(live_over(Duration::ZERO, LIVE_MAX_USD).is_some());
+        let told = |kind: &str, data: serde_json::Value| {
+            let text = serde_json::json!({"v": 1, "id": "1", "session": "s", "type": kind, "ts": 0.0, "data": data});
+            describe(&BrainEvent::parse(&text.to_string()).unwrap())
+        };
+        let on = told("live.state", serde_json::json!({"on": true, "provider": "fake"}));
+        assert!(matches!(on, Some(ToUi::Live(Live::On))));
+        let off = told("live.state", serde_json::json!({"on": false, "error": "no key"}));
+        assert!(matches!(off, Some(ToUi::Live(Live::Off(Some(e)))) if e == "no key"));
+        let cost = told(
+            "live.usage",
+            serde_json::json!({"cost_usd": 0.5, "error": "insufficient_quota"}),
+        );
+        assert!(matches!(cost, Some(ToUi::Live(Live::Cost(_, Some(e)))) if e == "insufficient_quota"));
     }
 }

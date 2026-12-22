@@ -1,7 +1,7 @@
 //! The pill at the bottom of the screen: what it shows while Freefall
 //! listens, works, asks or has just finished. Pure; `win/app.rs` draws it.
 
-use crate::app::ToUi;
+use crate::app::{Live, ToUi};
 
 /// Longest reply or result shown; the window's history has all of it. A
 /// question is never cut: the person must see the whole link.
@@ -18,6 +18,8 @@ pub enum Phase {
     Working,
     /// The task waits for the person: a field to correct it, and Resume.
     Held,
+    /// Live voice is on and nothing else shows.
+    Live,
     /// A question with a countdown (its text is in the window state).
     Confirm,
     Done {
@@ -37,14 +39,38 @@ pub struct Pill {
     line: Option<String>,
     /// The task is on hold (`ToUi::Held`), whatever shows now.
     held: Option<bool>,
+    /// Live voice, from the click that starts it: the last words, and dollars.
+    live: Option<(String, f64)>,
 }
 
 impl Pill {
+    /// Live voice starts, or ended.
+    pub fn set_live(&mut self, on: bool) {
+        self.live = on.then(|| ("Live: connecting…".into(), 0.0));
+        if matches!(self.phase, Phase::Hidden | Phase::Live | Phase::Done { .. }) {
+            self.phase = self.rest();
+        }
+    }
+
+    /// What Live has cost so far, while it is on.
+    pub fn live(&self) -> Option<f64> {
+        self.live.as_ref().map(|(_, usd)| *usd)
+    }
+
+    fn rest(&self) -> Phase {
+        if self.live.is_some() {
+            Phase::Live
+        } else {
+            Phase::Hidden
+        }
+    }
+
     pub fn listen(&mut self, click: bool) {
         *self = Pill {
             phase: Phase::Listening { click },
             task: std::mem::take(&mut self.task),
             held: self.held,
+            live: self.live.take(),
             ..Pill::default()
         };
     }
@@ -61,6 +87,7 @@ impl Pill {
             },
             step: step.into(),
             held: self.held,
+            live: self.live.take(),
             ..Pill::default()
         };
     }
@@ -93,7 +120,11 @@ impl Pill {
     }
 
     pub fn hide(&mut self) {
-        *self = Pill::default();
+        *self = Pill {
+            phase: self.rest(),
+            live: self.live.take(),
+            ..Pill::default()
+        };
     }
 
     /// Follow what the worker reports.
@@ -108,6 +139,14 @@ impl Pill {
                 }
                 (p, _) => p,
             };
+        }
+        if let (ToUi::Live(news), Some((words, usd))) = (m, self.live.as_mut()) {
+            match news {
+                Live::On => *words = "Live: speak when you want".into(),
+                Live::Text { text, .. } if !text.trim().is_empty() => *words = text.clone(),
+                Live::Cost(now, _) => *usd = *now,
+                _ => {}
+            }
         }
         // The person is talking: news of the last task is only for the history.
         if matches!(self.phase, Phase::Listening { .. }) {
@@ -156,7 +195,7 @@ impl Pill {
             }
             None if done => return,
             None if self.reply.is_some() => Phase::Done { ok: true },
-            None => Phase::Hidden,
+            None => self.rest(),
         };
     }
 
@@ -164,8 +203,13 @@ impl Pill {
     pub fn text(&self) -> (String, String) {
         let (main, hint) = match self.phase {
             Phase::Hidden | Phase::Confirm => ("", ""),
+            Phase::Live => {
+                let (words, usd) = self.live.as_ref().map_or(("", 0.0), |(w, u)| (w.as_str(), *u));
+                return (cut(words, MAX_CHARS), format!("mic on · ${usd:.2}"));
+            }
             Phase::Listening { click: false } => ("Listening…", "let go of the keys to send"),
             Phase::Listening { click: true } => ("Listening…", ""),
+            Phase::Working if self.live.is_some() => (self.step.as_str(), "mic on · Esc twice stops"),
             Phase::Working if self.task.is_empty() => (self.step.as_str(), "Esc twice stops"),
             Phase::Working => return (cut(&self.task, 60), format!("{} · Esc twice stops", self.step)),
             Phase::Held => match &self.line {
@@ -249,6 +293,28 @@ mod tests {
         assert_eq!(p.phase, Phase::Hidden);
         p.answered();
         assert_eq!(p.phase, Phase::Hidden);
+    }
+
+    #[test]
+    fn live_stays_on_screen_until_it_ends() {
+        let mut p = Pill::default();
+        p.set_live(true);
+        p.on(&ToUi::Live(Live::On));
+        assert_eq!(p.phase, Phase::Live);
+        p.on(&ToUi::Live(Live::Cost(0.123, None)));
+        assert_eq!(p.text().1, "mic on · $0.12");
+        p.on(&ToUi::Status("Working".into()));
+        assert_eq!(p.phase, Phase::Working);
+        assert!(p.text().1.contains("mic on"), "never hidden that it listens");
+        p.on(&ToUi::Idle);
+        assert_eq!((p.phase, p.live()), (Phase::Live, Some(0.123)));
+        p.work("x", "");
+        p.on(&line("Done: x"));
+        p.on(&ToUi::Idle);
+        p.hide();
+        assert_eq!(p.phase, Phase::Live);
+        p.set_live(false);
+        assert_eq!((p.phase, p.live()), (Phase::Hidden, None));
     }
 
     #[test]

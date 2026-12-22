@@ -88,6 +88,7 @@ const ID_LANGUAGE: i32 = 130;
 const ID_POINTER: i32 = 131;
 const ID_INSTRUCTIONS: i32 = 132;
 const ID_PLAN: i32 = 133;
+const ID_LIVE: i32 = 134;
 /// The mode buttons, in the order of MODES.
 const ID_MODES: i32 = 120;
 const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
@@ -130,6 +131,8 @@ struct Ui {
     plan_busy: bool,
     plan_stdin: Option<std::process::ChildStdin>,
     talking: Option<Arc<AtomicBool>>,
+    /// The microphone of Live voice, while it is on.
+    live_mic: Option<Arc<AtomicBool>>,
     /// The last window in front that was not Freefall's.
     front: Option<isize>,
     /// Text to speak, or None to stop speaking.
@@ -426,7 +429,13 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         }));
         Ok(c)
     };
+    // Live voice, from when it is asked for: since when, and dollars so far.
+    let mut live: Option<(Instant, f64)> = None;
+    let live_off = |why: Option<String>| ui(ToUi::Live(app::Live::Off(why)));
     loop {
+        if client.is_none() && live.take().is_some() {
+            live_off(None); // it ended with its session
+        }
         let msg = match client {
             Some(_) => rx.try_recv().ok(),
             None => match rx.recv() {
@@ -465,6 +474,8 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             ui(ToUi::Line(e));
             ui(ToUi::Idle);
         };
+        // The microphone fills the queue faster than one message each wait.
+        let wait = Duration::from_millis(if msg.is_some() { 0 } else { 50 });
         match msg {
             Some(ToWorker::Quit) => break,
             Some(ToWorker::Target(h)) => front = h,
@@ -510,6 +521,31 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                             client = None;
                         }
                     }
+                }
+            }
+            Some(ToWorker::Live(true)) => {
+                let started = match start(&mut client, &mut brain, &mut bound) {
+                    Some(e) => Err(e),
+                    None => client
+                        .as_mut()
+                        .map_or(Ok(()), |c| c.capture_once().and_then(|_| c.live_start(app::LIVE_MODEL))),
+                };
+                match started {
+                    Ok(()) => live = Some((Instant::now(), 0.0)),
+                    Err(e) => live_off(Some(e)),
+                }
+            }
+            Some(ToWorker::Live(false)) => {
+                // The brain's live.state off says so too; now it is certain.
+                live = None;
+                live_off(client.as_mut().and_then(|c| c.live_stop().err()));
+            }
+            Some(ToWorker::LiveAudio(pcm)) => {
+                if live.is_some()
+                    && let Some(c) = client.as_mut()
+                    && let Err(e) = c.send_audio(&pcm)
+                {
+                    ui(ToUi::Line(e));
                 }
             }
             Some(ToWorker::Audio(pcm)) => {
@@ -573,7 +609,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         let step = c
             .poll_user()
             .and_then(|_| c.resume_when_still())
-            .and_then(|_| c.pump(Duration::from_millis(50)));
+            .and_then(|_| c.pump(wait));
         pill_through(pill, false);
         if c.stopped() {
             ui(ToUi::Held(None));
@@ -588,6 +624,23 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                     && matches!(l.label.as_str(), "Thinking" | "Working")
                 {
                     planning = true;
+                }
+                match &event {
+                    // Ended while it connected: the brain had nothing to stop yet.
+                    BrainEvent::LiveState(l) if l.on && live.is_none() => {
+                        if c.live_stop().is_err() {
+                            client = None;
+                            active = false;
+                        }
+                        continue;
+                    }
+                    BrainEvent::LiveState(l) => live = l.on.then(|| (Instant::now(), 0.0)),
+                    BrainEvent::LiveUsage(u) => {
+                        if let Some((_, usd)) = live.as_mut() {
+                            *usd = u.cost_usd;
+                        }
+                    }
+                    _ => {}
                 }
                 if let Some(u) = app::describe(&event) {
                     ui(app::timed(u, began.elapsed()));
@@ -611,7 +664,16 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             told = c.held();
             ui(ToUi::Held(told));
         }
-        if active && last_frame.elapsed() >= FRAME_GAP {
+        if let Some(why) = live.and_then(|(since, usd)| app::live_over(since.elapsed(), usd)) {
+            live = None;
+            // A stop that cannot be sent: closing the session ends it too.
+            if client.as_mut().is_some_and(|c| c.live_stop().is_err()) {
+                client = None;
+                active = false;
+            }
+            live_off(Some(why));
+        }
+        if (active || live.is_some()) && last_frame.elapsed() >= FRAME_GAP {
             if let Some(c) = client.as_mut()
                 && let Err(e) = c.capture_once()
             {
@@ -646,8 +708,8 @@ fn speaker(rx: Receiver<Option<String>>) {
 // --------------------------------------------------------------- push to talk
 
 /// Record the default microphone as PCM16 24 kHz mono (Windows converts)
-/// until `stop`, handing each chunk to `sink`.
-fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>) -> Result<(), String> {
+/// until `stop`, handing each chunk to `sink` as `kind`.
+fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>, kind: fn(Vec<u8>) -> ToWorker) -> Result<(), String> {
     let e = |what: &'static str| move |err: windows::core::Error| format!("microphone: {what}: {err}");
     // SAFETY: COM calls on this thread's apartment; buffers are read only
     // between GetBuffer and ReleaseBuffer.
@@ -695,7 +757,7 @@ fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>) -> Result<(), String> {
                 };
                 capture.ReleaseBuffer(frames).map_err(e("read"))?;
                 if !chunk.is_empty() {
-                    let _ = sink.send(ToWorker::Audio(chunk));
+                    let _ = sink.send(kind(chunk));
                 }
             }
         }
@@ -738,6 +800,9 @@ fn talk_start(ui: &mut Ui, click: bool) {
     if ui.talking.is_some() {
         return;
     }
+    if ui.pill.live().is_some() {
+        return set_text(ui.main, ID_STATUS, "Live is on: just speak");
+    }
     note_front(ui);
     if ui.pill.busy() {
         hold(ui); // at once: what they say corrects the task
@@ -755,7 +820,7 @@ fn talk_start(ui: &mut Ui, click: bool) {
     let (flag, sink) = (stop.clone(), ui.worker.clone());
     let report = ui.post.clone();
     std::thread::spawn(move || {
-        if let Err(e) = record(flag, sink) {
+        if let Err(e) = record(flag, sink, ToWorker::Audio) {
             report(ToUi::Halted(format!("{e}. Check Settings > Privacy > Microphone.")));
         }
     });
@@ -775,6 +840,71 @@ fn talk_start(ui: &mut Ui, click: bool) {
         unsafe { SetTimer(Some(ui.main), TIMER_TALK, 30, None) };
     }
     show_pill(ui);
+}
+
+/// The Live button: start Live voice, once they agree to what it sends and
+/// costs, or end it.
+fn live_clicked(ui: &mut Ui) {
+    if ui.pill.live().is_some() {
+        live_ended(ui, None); // the microphone stops now, whatever the brain does
+        let _ = ui.worker.send(ToWorker::Live(false));
+        return;
+    }
+    if ui.talking.is_some() {
+        return;
+    }
+    if read_key("OPENAI_API_KEY").is_none() {
+        return append_history(
+            ui.main,
+            "Live voice needs an OpenAI API key: a ChatGPT plan has no voice. Add the key in Settings.",
+        );
+    }
+    note_front(ui);
+    if message_box(ui.main, app::LIVE_CONSENT, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
+        return;
+    }
+    let _ = ui.voice.send(None);
+    ui.pill.set_live(true);
+    if ui.settings.mode == Mode::Drive {
+        // SAFETY: our own window; out of the way, as when a task starts.
+        unsafe {
+            let _ = ShowWindow(ui.main, SW_HIDE);
+        }
+    }
+    show_pill(ui);
+    let _ = ui.worker.send(ToWorker::Target(ui.front));
+    if ui.worker.send(ToWorker::Live(true)).is_err() {
+        live_ended(ui, Some(NO_WORKER.into()));
+    }
+}
+
+/// Live listens now: only from here on does the microphone record.
+fn live_began(ui: &mut Ui) {
+    if ui.pill.live().is_none() || ui.live_mic.is_some() {
+        return; // ended before it was ready
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let (flag, sink, report) = (stop.clone(), ui.worker.clone(), ui.post.clone());
+    std::thread::spawn(move || {
+        if let Err(e) = record(flag, sink.clone(), ToWorker::LiveAudio) {
+            let why = format!("{e}. Check Settings > Privacy > Microphone.");
+            report(ToUi::Live(app::Live::Off(Some(why))));
+            let _ = sink.send(ToWorker::Live(false));
+        }
+    });
+    ui.live_mic = Some(stop);
+}
+
+fn live_ended(ui: &mut Ui, why: Option<String>) {
+    if let Some(stop) = ui.live_mic.take() {
+        stop.store(true, Ordering::Relaxed);
+    }
+    let Some(usd) = ui.pill.live() else { return };
+    ui.pill.set_live(false);
+    if let Some(why) = why {
+        append_history(ui.main, &why);
+    }
+    append_history(ui.main, &format!("Live voice is off. It cost about ${usd:.2}."));
 }
 
 fn talk_poll(ui: &mut Ui) {
@@ -1074,7 +1204,8 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     home.push(button("Send", BS_OWNERDRAW, [322, 452, 64, 34], ID_SEND));
     home.push(button("Stop", BS_OWNERDRAW, [322, 452, 64, 34], ID_STOP));
     home.push(label("", [14, 496, 372, 18], ID_STATUS));
-    home.push(label("", [14, 524, 280, 18], ID_FOOT));
+    home.push(label("", [14, 524, 206, 18], ID_FOOT));
+    home.push(button("Live", BS_OWNERDRAW, [226, 518, 72, 28], ID_LIVE));
     home.push(button("Settings", BS_OWNERDRAW, [306, 518, 80, 28], ID_SETTINGS));
 
     let mut page = vec![
@@ -1426,6 +1557,8 @@ fn refresh_home(ui: &Ui) {
         None => s.model.clone(),
     };
     set_text(ui.main, ID_FOOT, &format!("{model} · Esc twice stops"));
+    let live = if ui.pill.live().is_some() { "End Live" } else { "Live" };
+    set_text(ui.main, ID_LIVE, live);
     let busy = ui.pill.busy();
     if !on_settings(ui.main) {
         // SAFETY: our own buttons.
@@ -1543,6 +1676,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
                 talk_start(ui, true);
             }
         }
+        ID_LIVE if code == BN_CLICKED => live_clicked(ui),
         ID_STOP => {
             draw_ink(ui, app::Ink::Clear);
             answer_confirm(ui, false); // the worker waits for it before it can stop
@@ -1689,7 +1823,7 @@ const WRAP: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_WORDBREAK.0 | DT_EDITCONTROL.
 fn show_pill(ui: &mut Ui) -> bool {
     refresh_home(ui);
     let (h, phase) = (ui.pill_window, ui.pill.phase);
-    let urgent = matches!(phase, Phase::Listening { .. } | Phase::Confirm | Phase::Held);
+    let urgent = matches!(phase, Phase::Listening { .. } | Phase::Confirm | Phase::Held) || ui.pill.live().is_some(); // always seen while the microphone is on
     // SAFETY: our own windows, timers and controls throughout; the region is
     // the window's once set, the device context is released.
     unsafe {
@@ -1712,6 +1846,7 @@ fn show_pill(ui: &mut Ui) -> bool {
             Phase::Confirm => &[(ID_CANCEL, 76), (ID_NOW, 64)],
             Phase::Listening { click: true } => &[(ID_TALK_SEND, 64)],
             Phase::Held if ui.pill.waits() => &[(ID_STOP, 64), (ID_RESUME, 84)],
+            Phase::Live => &[(ID_LIVE, 84)],
             Phase::Working | Phase::Held => &[(ID_CORRECT, 80)],
             _ => &[],
         };
@@ -1811,6 +1946,7 @@ fn show_pill(ui: &mut Ui) -> bool {
             ID_ALLOW_TASK,
             ID_CANCEL,
             ID_TALK_SEND,
+            ID_LIVE,
             ID_CORRECT,
             ID_RESUME,
             ID_STOP,
@@ -1852,7 +1988,7 @@ fn show_pill(ui: &mut Ui) -> bool {
         );
         let _ = InvalidateRect(Some(h), None, true);
 
-        if matches!(phase, Phase::Listening { .. } | Phase::Working) && animated() {
+        if matches!(phase, Phase::Listening { .. } | Phase::Working | Phase::Live) && animated() {
             SetTimer(Some(ui.main), TIMER_PILL, 120, None);
         } else {
             let _ = KillTimer(Some(ui.main), TIMER_PILL);
@@ -1925,7 +2061,7 @@ fn pill_mark(dc: HDC, p: &PillParts, r: &RECT, dpi: u32) {
         y: cy + px(y),
     };
     match p.phase {
-        Phase::Listening { .. } => {
+        Phase::Listening { .. } | Phase::Live => {
             // shortcut: it moves by itself, not with the voice; feed it the
             // level from `record` if people ask whether the microphone hears them.
             const WAVE: [i32; 6] = [5, 9, 12, 8, 11, 6];
@@ -1988,7 +2124,10 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_DRAWITEM => {
             // SAFETY: Windows passes a DRAWITEMSTRUCT for our button.
             let d = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
-            let kind = if matches!(d.CtlID as i32, ID_CANCEL | ID_ALLOW_TASK | ID_CORRECT | ID_STOP) {
+            let kind = if matches!(
+                d.CtlID as i32,
+                ID_CANCEL | ID_ALLOW_TASK | ID_CORRECT | ID_STOP | ID_LIVE
+            ) {
                 Kind::Dark
             } else {
                 Kind::Primary
@@ -2020,7 +2159,7 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     }
                     answer_confirm(ui, true);
                 }
-                ID_TALK_SEND | ID_STOP => on_command(ui, id, code),
+                ID_TALK_SEND | ID_STOP | ID_LIVE => on_command(ui, id, code),
                 ID_CORRECT => correct(ui),
                 // Enter in the field is ID_SEND.
                 ID_RESUME | ID_SEND if ui.pill.waits() => resume(ui),
@@ -2110,7 +2249,8 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
         }
         ToUi::Say(text) => {
             append_history(ui.main, &text);
-            if ui.settings.speak {
+            // Live would hear the reply and answer it.
+            if ui.settings.speak && ui.pill.live().is_none() {
                 let _ = ui.voice.send(Some(text));
             }
         }
@@ -2126,6 +2266,18 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
         }
         ToUi::Ink(ink) => draw_ink(ui, ink),
         ToUi::Held(_) => {}
+        ToUi::Live(app::Live::On) => live_began(ui),
+        ToUi::Live(app::Live::Off(why)) => live_ended(ui, why),
+        ToUi::Live(app::Live::Text { mine, text, done }) => {
+            if done && !text.trim().is_empty() {
+                append_history(ui.main, &format!("{}{}", if mine { "> " } else { "" }, text.trim()));
+            }
+        }
+        ToUi::Live(app::Live::Cost(_, refused)) => {
+            if let Some(code) = refused {
+                append_history(ui.main, &format!("Error: Live: OpenAI said {code}"));
+            }
+        }
         ToUi::Plan(action, result) => return on_plan(ui, action, result),
     }
     if news {
@@ -2617,6 +2769,7 @@ fn create_windows() -> Result<Windows, String> {
         (ID_ALLOW_TASK, "Allow for this task"),
         (ID_NOW, "Now"),
         (ID_TALK_SEND, "Send"),
+        (ID_LIVE, "End Live"),
         (ID_CORRECT, "Correct"),
         (ID_STOP, "Stop"),
         (ID_RESUME, "Resume"),
@@ -2705,6 +2858,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         plan_busy: false,
         plan_stdin: None,
         talking: None,
+        live_mic: None,
         front: None,
         voice,
         post: Arc::new(|_| {}),
@@ -2757,6 +2911,19 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     ui.pill.listen(true);
     show_pill(&mut ui);
     shoot("5-pill-listening-button", w.pill, 12)?;
+    ui.pill.hide();
+    ui.pill.set_live(true);
+    show_pill(&mut ui);
+    shoot("5b-pill-live-starts", w.pill, 12)?;
+    ui.pill.on(&ToUi::Live(app::Live::Text {
+        mine: true,
+        text: "open YouTube and play a Celine Dion song".into(),
+        done: true,
+    }));
+    ui.pill.on(&ToUi::Live(app::Live::Cost(0.04, None)));
+    show_pill(&mut ui);
+    shoot("5c-pill-live", w.pill, 12)?;
+    ui.pill.set_live(false);
     ui.pill.work("Open Notepad and type hello", "Thinking");
     show_pill(&mut ui);
     shoot("6-pill-working", w.pill, 12)?;
@@ -2931,6 +3098,7 @@ fn run_inner() -> Result<(), String> {
             plan_busy: false,
             plan_stdin: None,
             talking: None,
+            live_mic: None,
             front: None,
             voice: voice_tx,
             post: poster,

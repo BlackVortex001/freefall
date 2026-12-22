@@ -30,7 +30,7 @@ from ..audio.utterance import is_stop
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..types import Frame, ToolSpec
-from .base import PER_MINUTE, LiveBackend, LiveEvent, Usage
+from .base import PER_MINUTE, STT_PER_MIN, LiveBackend, LiveEvent, Usage
 from .resolve import Found, Resolver
 
 LIVE_PROMPT = f"""You are Freefall, a voice and screen assistant on the user's {"Windows PC" if sys.platform == "win32" else "Mac"}. You hear the user live and see their screen as a video (about one frame per second; the newest frame is the current screen).
@@ -523,8 +523,10 @@ class LiveAgent:
             self.agent_text = ""
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
+            await s.emit("live.usage", cost_usd=self.cost())
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
+            await s.emit("live.usage", cost_usd=self.cost(), error=ev.text[:200])
 
     async def _barge_in(self) -> None:
         """The user started talking on a full-duplex backend, which sends no
@@ -799,6 +801,14 @@ class LiveAgent:
         await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
 
     # ----------------------------------------------------------------- report
+    def cost(self) -> float:
+        """Dollars so far for the realtime model and its transcripts (counted
+        for all the audio sent: at most what is billed). Not the planner's."""
+        m, model = self.metrics, self.backend.model
+        mins = max(0.0, (self.s.clock.now() - m.started_t) / 60)
+        stt = STT_PER_MIN.get(getattr(self.backend, "transcribe", None), 0.0) * m.audio_s / 60
+        return round(m.usage.cost(model) + mins * PER_MINUTE.get(model, 0.0) + stt, 5)
+
     def summary(self) -> dict[str, Any]:
         m = self.metrics
         mins = max(1e-6, (self.s.clock.now() - m.started_t) / 60)
@@ -810,7 +820,7 @@ class LiveAgent:
             "audio_s": round(m.audio_s, 1),
             "tool_calls": len(m.tool_calls),
             "usage": json.loads(json.dumps(m.usage.__dict__)),
-            "cost_usd": round(m.usage.cost(self.backend.model) + mins * PER_MINUTE.get(self.backend.model, 0.0), 5),
+            "cost_usd": self.cost(),
             "resolver": dict(self.resolver.stats),
             "decisions": m.decisions,
             "interrupts": m.interrupts,

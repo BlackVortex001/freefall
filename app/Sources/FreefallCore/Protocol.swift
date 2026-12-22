@@ -32,6 +32,8 @@ public enum EventType {
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
     public static let liveActivity = "live.activity"
+    /// What Live has cost so far. Only the Windows app shows it.
+    public static let liveUsage = "live.usage"
     public static let axQuery = "ax.query"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"

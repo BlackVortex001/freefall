@@ -108,6 +108,14 @@ menu-bar popover:
   company that gets something ("OpenRouter, and OpenAI for your voice"),
   and is asked again when that changes. As on macOS, the app's speech
   choice replaces an `stt` set in the config file.
+- **Live voice (trial).** Live on the home page keeps the microphone open and
+  talks to `openai-realtime:gpt-realtime-2.1` until End Live. It needs a saved
+  OpenAI key, whatever the task model is, and asks every time: the microphone
+  and the screen go to OpenAI all the time, billed to that key. The pill stays
+  on the screen with "mic on" and the cost so far (`live.usage`; tasks handed
+  to the planner are not in it). It answers in writing. It ends with End Live,
+  Stop, Esc twice, a change of mode or settings, after 5 minutes, or once the
+  cost it was told reaches $1. Push to talk is off meanwhile.
 - **Model and key.** The model (`vendor:model`, `fake:demo` by default) is
   saved in `%APPDATA%\Freefall\app.txt`; the key goes to Windows Credential
   Manager as `Freefall:<ENV NAME>` and is handed only to the brain this app

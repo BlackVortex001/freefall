@@ -606,7 +606,11 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(_)
+            | BrainEvent::LiveState(_)
+            | BrainEvent::LiveTranscript(_)
+            | BrainEvent::LiveUsage(_)
+            | BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -821,6 +825,16 @@ impl<T: Transport> Client<T> {
     /// is where a spoken "click" lands (global physical pixels).
     pub fn end_audio(&mut self, pointer: Option<[f64; 2]>) -> Result<(), String> {
         self.send(ev::INPUT_AUDIO_END, &json!({ "pointer": pointer }))
+    }
+
+    /// Live voice: once `live.state` says on, `send_audio` goes to `provider`
+    /// all the time, and it acts while the person talks. Replies are text.
+    pub fn live_start(&mut self, provider: &str) -> Result<(), String> {
+        self.send(ev::LIVE_START, &json!({ "provider": provider, "speak": false }))
+    }
+
+    pub fn live_stop(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &json!({}))
     }
 
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {

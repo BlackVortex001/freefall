@@ -63,6 +63,9 @@ on one side and not here fails the tests.
   `input.text.append` or push to talk corrects it. Until the label leaves
   `On hold` the client refuses every command. Paused for 5 minutes, it stops.
   Without the capability a nack ends the task.
+- While Live is on (`live.state`), a client that streams the microphone always
+  shows that it does, and stops recording on `live.state` off. `live.usage` tells
+  what the session has cost so far, and what the provider refused.
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.
