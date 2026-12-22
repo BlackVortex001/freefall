@@ -271,10 +271,14 @@ mod tests {
     /// The runner's own Start menu: Edge is there, and it opens nothing.
     #[test]
     fn the_start_menu_lists_apps() {
+        // SAFETY: this test thread is ours; open() does the same on its own thread.
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let entries = start_menu();
         assert!(!entries.is_empty(), "no Start menu entries found");
         if let Ok((_, Entry::Shortcut(lnk))) = open::pick(&entries, "Microsoft Edge") {
-            assert!(plain_program(lnk).is_ok(), "{lnk:?}");
+            if let Err(e) = plain_program(lnk) {
+                panic!("{lnk:?} {e}");
+            }
         }
     }
 }
