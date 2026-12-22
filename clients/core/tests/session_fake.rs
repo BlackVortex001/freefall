@@ -1394,6 +1394,21 @@ fn a_held_task_refuses_commands_until_the_brain_goes_on() {
 }
 
 #[test]
+fn the_labels_of_an_older_hold_do_not_end_a_newer_one() {
+    let (mut c, mut brain, _h) = steer_session();
+    c.pause(false).unwrap();
+    c.resume().unwrap();
+    c.pause(false).unwrap();
+    for l in ["On hold", "Thinking", "On hold"] {
+        label(&mut c, &mut brain, l);
+        assert!(c.held().is_some(), "{l}");
+    }
+    c.resume().unwrap();
+    label(&mut c, &mut brain, "Thinking");
+    assert_eq!(c.held(), None);
+}
+
+#[test]
 fn only_mouse_movement_goes_on_by_itself_and_only_once_still() {
     for click in [false, true] {
         let (mut c, mut brain, _h) = steer_session();

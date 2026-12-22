@@ -279,7 +279,9 @@ impl WinInput {
         let before = user_input();
         Self::on_target(events, target)?;
         let (screen, front_layout) = screen_and_layout();
+        // Private mode jumps: a glide could cross other apps.
         if self.glide_ms > 0
+            && target.is_none()
             && let Some(PlannedEvent::MouseMove { x, y }) = events.first()
         {
             let mut at = POINT::default();
@@ -293,7 +295,6 @@ impl WinInput {
                     return Err("interrupted: user input while the pointer moved".into());
                 }
             }
-            Self::on_target(events, target)?; // a window may have moved meanwhile
         }
         let layout = self.held_layout.for_batch(front_layout);
         // Checked again before each typed character after the first (#939

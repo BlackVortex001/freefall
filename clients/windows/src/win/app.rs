@@ -255,8 +255,8 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured
             }
             if speech {
                 cmd.arg("--stt").arg(app::SPEECH_MODEL);
-                cmd.arg("--stt-language").arg(&settings.language);
             }
+            cmd.arg("--stt-language").arg(&settings.language);
             cmd.creation_flags(CREATE_NO_WINDOW);
         },
     )?;
@@ -542,11 +542,17 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             Some(ToWorker::Mode(m)) => {
                 settings.mode = m;
                 client = None;
+                if std::mem::take(&mut active) {
+                    ui(ToUi::Idle); // the task ended with its session
+                }
             }
             Some(ToWorker::Reconfigure(s)) => {
                 let restart = s.model != settings.model || s.language != settings.language;
                 settings = s;
                 client = None;
+                if std::mem::take(&mut active) {
+                    ui(ToUi::Idle);
+                }
                 if restart {
                     brain = None; // its job ends the old brain
                 }

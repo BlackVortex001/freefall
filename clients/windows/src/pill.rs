@@ -278,6 +278,9 @@ mod tests {
         assert_eq!(p.text().0, "open youtube");
         p.on(&line("Error: No speech heard"));
         assert_eq!((p.phase, p.text().0.as_str()), (Phase::Held, "Error: No speech heard"));
+        p.listen(false);
+        p.fail("No microphone");
+        assert_eq!((p.phase, p.text().0.as_str()), (Phase::Held, "No microphone"));
         p.on(&ToUi::Held(None));
         assert_eq!((p.phase, p.text().0.as_str()), (Phase::Working, "open youtube"));
         // The end of the task ends the hold.

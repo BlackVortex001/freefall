@@ -106,7 +106,8 @@ pub type CommandObserver = Box<dyn FnMut(&WireCommand, Option<[f64; 2]>, Option<
 /// "On hold" confirms it and the "Thinking" after it ends it.
 #[derive(Debug, Clone, Copy)]
 struct Hold {
-    confirmed: bool,
+    /// "On hold" labels still to come: one for each hold sent.
+    unconfirmed: u32,
     /// Asked to go on: input from now on is a new takeover.
     resuming: bool,
     /// Only mouse moves so far: it goes on by itself once the mouse rests.
@@ -370,11 +371,11 @@ impl<T: Transport> Client<T> {
                 if !std::mem::take(&mut h.resuming) {
                     return Ok(());
                 }
-                h.confirmed = false; // the "Thinking" of that resume may still come
+                h.unconfirmed += 1; // the labels of the last hold and resume may still come
             }
             None => {
                 self.hold = Some(Hold {
-                    confirmed: false,
+                    unconfirmed: 1,
                     resuming: false,
                     moves_only,
                     last_input: Instant::now(),
@@ -396,7 +397,9 @@ impl<T: Transport> Client<T> {
     /// Goes on once the mouse that alone held the task has rested.
     pub fn resume_when_still(&mut self) -> Result<(), String> {
         match self.hold {
-            Some(h) if h.confirmed && h.moves_only && !h.resuming && h.last_input.elapsed() >= REST => self.resume(),
+            Some(h) if h.unconfirmed == 0 && h.moves_only && !h.resuming && h.last_input.elapsed() >= REST => {
+                self.resume()
+            }
             _ => Ok(()),
         }
     }
@@ -547,8 +550,8 @@ impl<T: Transport> Client<T> {
                     self.hold = None;
                 }
                 match (l.label.as_str(), self.hold.as_mut()) {
-                    (LABEL_ON_HOLD, Some(h)) => h.confirmed = true,
-                    ("Thinking", Some(h)) if h.confirmed => self.hold = None,
+                    (LABEL_ON_HOLD, Some(h)) => h.unconfirmed = h.unconfirmed.saturating_sub(1),
+                    ("Thinking", Some(h)) if h.unconfirmed == 0 => self.hold = None,
                     _ => {}
                 }
                 self.labels.push(l.label.clone());
@@ -626,7 +629,7 @@ impl<T: Transport> Client<T> {
                 }
                 self.wake = None;
             }
-            if self.observer.is_some() {
+            if self.hold.is_none() && self.observer.is_some() {
                 let (point, mapping) = (self.screen_point(&c), self.mapping_for(&c));
                 if let Some(observe) = self.observer.as_mut() {
                     observe(&c, point, mapping);
