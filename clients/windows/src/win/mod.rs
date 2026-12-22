@@ -7,6 +7,7 @@ pub mod capture;
 pub mod input;
 pub mod jpeg;
 pub mod launch;
+pub mod look;
 pub mod monitor;
 pub mod probe;
 

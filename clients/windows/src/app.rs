@@ -40,6 +40,11 @@ pub enum ToUi {
     Status(String),
     /// A line for the history (a result, an error).
     Line(String),
+    /// Something to know that is no result (who gets the voice): history only.
+    Note(String),
+    /// Recording and any task ended at once, not by the brain (Esc twice, no
+    /// microphone), and why.
+    Halted(String),
     /// A reply from the brain: listed, and spoken when Speak replies is on.
     Say(String),
     /// Where the next command acts (global physical pixels), and what it is.
@@ -375,12 +380,34 @@ pub fn modes(drive_allowed: bool) -> Vec<Mode> {
     m
 }
 
-pub fn mode_name(m: Mode) -> &'static str {
+/// The mode's button, and what it does.
+pub fn mode_name(m: Mode) -> (&'static str, &'static str) {
     match m {
-        Mode::DryRun => "Dry-run: plans, clicks nothing",
-        Mode::Background => "Background: works in the app, pointer stays",
-        Mode::Guide => "Guide: explains and points, never acts",
-        Mode::Drive => "Drive: real mouse and keyboard",
+        Mode::DryRun => ("Dry-run", "Plans only: nothing is clicked or typed."),
+        Mode::Background => ("Background", "Works in the app you were using; your pointer stays."),
+        Mode::Guide => ("Guide", "Explains and points, never acts."),
+        Mode::Drive => ("Drive", "Uses your real mouse and keyboard. Touch them to take over."),
+    }
+}
+
+/// How a history line reads at a glance (its words say the same).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Tone {
+    Ask,
+    Good,
+    Bad,
+    Plain,
+}
+
+pub fn tone(line: &str) -> Tone {
+    if line.starts_with("> ") {
+        Tone::Ask
+    } else if line.starts_with("Done: ") {
+        Tone::Good
+    } else if line.starts_with("Error: ") || line.starts_with("Stopped") {
+        Tone::Bad
+    } else {
+        Tone::Plain
     }
 }
 
@@ -587,6 +614,15 @@ mod tests {
         ] {
             assert_eq!(ink(not_ink, &m), None, "{not_ink}");
         }
+    }
+
+    #[test]
+    fn history_lines_have_a_tone() {
+        assert_eq!(tone("> open notepad"), Tone::Ask);
+        assert_eq!(tone("Done: x"), Tone::Good);
+        assert_eq!(tone("Stopped: Esc pressed twice"), Tone::Bad);
+        assert_eq!(tone("Error: x"), Tone::Bad);
+        assert_eq!(tone("Saved."), Tone::Plain);
     }
 
     #[test]

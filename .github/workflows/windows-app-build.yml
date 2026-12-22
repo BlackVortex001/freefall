@@ -15,9 +15,36 @@ env:
   RUST_TOOLCHAIN: "1.98.1"
 
 jobs:
+  # Pictures of the app's window and pill in each state, to check how they
+  # look without installing: a push whose last commit says [shots].
+  shots:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[shots]')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (pinned)
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+      - name: Take the pictures
+        shell: bash
+        run: |
+          cargo build --locked --manifest-path clients/Cargo.toml -p freefall-windows --bin freefall-app
+          timeout 120 clients/target/debug/freefall-app.exe --shots shots
+          ls -l shots
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: Freefall-windows-shots
+          path: shots
+          if-no-files-found: error
+          retention-days: 14
   msi:
     # One MSI per round: a push builds only when its last commit says [build].
-    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build]')
+    if: github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[build]') && !contains(github.event.head_commit.message, '[shots]'))
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

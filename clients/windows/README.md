@@ -49,12 +49,22 @@ $env:CARGO_TARGET_DIR = "C:\ft"
 menu-bar popover:
 
 - **Icon in the notification area.** Click it to show or hide the window;
-  right-click for Quit. Closing the window only hides it.
+  right-click for Quit. Closing or minimizing the window only hides it. Its
+  title shows the version.
 - **Ask field and history.** Type a request and press Enter; replies,
-  results and errors are listed below it. Stop ends the task.
-- **Mode.** Dry-run (the default: nothing acts until you pick another mode),
-  Background and Guide; Drive appears only
-  after "Allow Drive mode" is checked, saved and confirmed once.
+  results and errors are listed above it. Send becomes Stop while a task
+  runs. When a Drive task starts the window hides, so no click meant for
+  the app under it lands on it; the pill takes over.
+- **Pill.** A dark bar at the bottom of the screen shows listening, the
+  step a task is at, a question, and the result for a few seconds, whenever
+  the window is hidden (listening and questions always show). It never takes
+  the focus, and clicks pass through it while a task runs: Esc twice stops.
+- **Mode.** Four buttons: Dry-run (the default: nothing acts until you pick
+  another mode), Background, Guide and Drive. Drive is off, and leads to
+  Settings, until "Allow Drive mode" is checked, saved and confirmed once.
+- **Settings.** The Settings button opens a second page: model, key (and
+  whether one is saved), Private mode, Drive and spoken replies. Nothing
+  changes until Save.
 - **Open.** In Drive only, the model can write `open "Microsoft Edge"` or
   `open "https://..."` (session.create capability `open`). An app opens
   from the Start menu: a Store app by its id, or a shortcut only when it
@@ -66,17 +76,20 @@ menu-bar popover:
   An exact name wins, else the one name that contains it; several match:
   refused with the names. A link must be http(s) to a named host (no IP,
   no localhost, no user info) and opens in the default browser only after
-  Now in the confirmation window. Background, Guide and Private mode never
+  Now in the pill. Background, Guide and Private mode never
   open; Dry-run plans it.
 - **Confirmations.** When the brain asks before a send, delete, payment or
-  password, a small window counts down (3 s, as the macOS default). Now does
-  it; Cancel, closing the window or the end of the countdown does not.
+  password, the pill asks and counts down (3 s, as the macOS default). Now
+  does it; Cancel, Stop or the end of the countdown does not. The question is
+  never cut short: one that cannot fit on the screen is a no.
   Esc twice or a takeover while it waits turns a Now into a no.
 - **Companion.** A dot and the command's text show where each pointer
   command acts, before it runs; hidden when the task ends.
 - **Push to talk.** Hold Ctrl+Space (Ctrl+Shift+Space when another program
   has Ctrl+Space) to talk; the default microphone is recorded as PCM16 at
-  24 kHz while the keys are held, then the brain transcribes it. With an
+  24 kHz while the keys are held, then the brain transcribes it. The Talk
+  button does the same: press to start, press again (or Send on the pill) to
+  end; Esc twice also ends it. With an
   OpenAI key saved, the app names OpenAI speech
   (`--stt openai:gpt-4o-mini-transcribe`) to the brain it starts and says so
   in the window; without one, push to talk is off. Like a typed ask, the
@@ -113,7 +126,10 @@ menu-bar popover:
   in `bin\` and adds it to the Start menu as "Freefall App", next to
   "Freefall" (the launcher).
 
-Freefall's own windows (the window, the confirmation, the companion and the
+`freefall-app --shots DIR` writes a picture of the window and of the pill in
+each state, with no brain, microphone or saved settings.
+
+Freefall's own windows (the window, the pill, the companion and the
 ink) are excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`), so the
 model never sees them. Frames are sent only while a task runs.
 
