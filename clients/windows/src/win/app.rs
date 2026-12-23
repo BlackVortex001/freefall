@@ -55,6 +55,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::app::{self, Settings, TargetChoice, ToUi, ToWorker};
 use crate::brain;
+use crate::lang::{self, tr};
 use crate::pill::{Phase, Pill};
 use crate::win;
 use crate::win::look::{self, Font, Kind, font, scale};
@@ -1094,7 +1095,7 @@ fn resume(ui: &mut Ui) {
 
 /// Send a task, or a correction of the running one.
 fn ask(ui: &mut Ui, text: String) {
-    append_history(ui.main, &format!("> {text}"));
+    append_said(ui.main, &format!("> {text}"));
     draw_ink(ui, app::Ink::Clear);
     begin(ui, &text, "Starting");
     let _ = ui.worker.send(ToWorker::Target(ui.front));
@@ -1108,7 +1109,7 @@ fn ask(ui: &mut Ui, text: String) {
 /// under it would land on it. The pill takes over.
 fn begin(ui: &mut Ui, task: &str, step: &str) {
     ui.allowed.clear();
-    set_text(ui.pill_window, ID_PILL_FIELD, "");
+    set_field(ui.pill_window, ID_PILL_FIELD, "");
     ui.pill.work(task, step);
     set_text(ui.main, ID_STATUS, step);
     if ui.settings.mode == Mode::Drive {
@@ -1162,7 +1163,7 @@ fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_ST
         CreateWindowExW(
             ex,
             class,
-            &wide(text),
+            &wide(&tr(text)),
             WINDOW_STYLE(style) | WS_CHILD | WS_VISIBLE,
             scale(r[0], dpi),
             scale(r[1], dpi),
@@ -1186,7 +1187,13 @@ fn item(parent: HWND, id: i32) -> HWND {
     unsafe { GetDlgItem(Some(parent), id) }.unwrap_or_default()
 }
 
+/// Text of the app's own, in the person's language.
 fn set_text(parent: HWND, id: i32, text: &str) {
+    set_field(parent, id, &tr(text));
+}
+
+/// A field's content, as it is.
+fn set_field(parent: HWND, id: i32, text: &str) {
     // SAFETY: a child of our own window.
     unsafe {
         let _ = SetWindowTextW(item(parent, id), &wide(text));
@@ -1204,7 +1211,18 @@ fn get_text(parent: HWND, id: i32) -> String {
     }
 }
 
+/// A line of the app's own, in the person's language.
 fn append_history(main: HWND, line: &str) {
+    append_line(main, line, &tr(line));
+}
+
+/// What the person or the model said, as it is.
+fn append_said(main: HWND, text: &str) {
+    append_line(main, text, text);
+}
+
+/// `line`, in English, gives the colour; `shown` is what it says.
+fn append_line(main: HWND, line: &str, shown: &str) {
     let h = item(main, ID_HISTORY);
     // SAFETY: a rich edit control of ours; the format and the text outlive the calls.
     unsafe {
@@ -1231,7 +1249,7 @@ fn append_history(main: HWND, line: &str) {
             Some(WPARAM(SCF_SELECTION as usize)),
             Some(LPARAM(&format as *const _ as isize)),
         );
-        let text = wide(&format!("{line}\r\n"));
+        let text = wide(&format!("{shown}\r\n"));
         SendMessageW(h, EM_REPLACESEL, Some(WPARAM(0)), Some(LPARAM(text.as_ptr() as isize)));
         SendMessageW(h, WM_VSCROLL, Some(WPARAM(SB_BOTTOM.0 as usize)), None);
     }
@@ -1394,7 +1412,14 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     ));
     let add = |list: HWND, name: &str| {
         // SAFETY: a list of ours; the string is copied.
-        unsafe { SendMessageW(list, CB_ADDSTRING, None, Some(LPARAM(wide(name).as_ptr() as isize))) };
+        unsafe {
+            SendMessageW(
+                list,
+                CB_ADDSTRING,
+                None,
+                Some(LPARAM(wide(&tr(name)).as_ptr() as isize)),
+            )
+        };
     };
     app::LANGUAGES.iter().for_each(|l| add(languages, l.1));
     app::POINTER_SPEEDS.iter().for_each(|p| add(speeds, p.1));
@@ -1408,7 +1433,7 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
             ask,
             EM_SETCUEBANNER,
             Some(WPARAM(1)),
-            Some(LPARAM(w!("Ask Freefall").as_ptr() as isize)),
+            Some(LPARAM(wide(&tr("Ask Freefall")).as_ptr() as isize)),
         );
         for c in &page {
             let _ = ShowWindow(*c, SW_HIDE);
@@ -1431,9 +1456,9 @@ fn on_settings(main: HWND) -> bool {
 fn show_page(ui: &mut Ui, settings: bool) {
     if settings {
         let s = &ui.settings;
-        set_text(ui.main, ID_MODEL, &s.model);
-        set_text(ui.main, ID_KEY, "");
-        set_text(ui.main, ID_PRIVATE, &s.private);
+        set_field(ui.main, ID_MODEL, &s.model);
+        set_field(ui.main, ID_KEY, "");
+        set_field(ui.main, ID_PRIVATE, &s.private);
         for (id, on) in [(ID_DRIVE, s.drive_allowed), (ID_SPEAK, s.speak)] {
             // SAFETY: a check box of ours.
             unsafe { SendMessageW(item(ui.main, id), BM_SETCHECK, Some(WPARAM(on as usize)), None) };
@@ -1445,7 +1470,7 @@ fn show_page(ui: &mut Ui, settings: bool) {
             // SAFETY: a list of ours.
             unsafe { SendMessageW(item(ui.main, id), CB_SETCURSEL, Some(WPARAM(at.unwrap_or(0))), None) };
         }
-        set_text(ui.main, ID_INSTRUCTIONS, &s.instructions.replace('\n', "\r\n"));
+        set_field(ui.main, ID_INSTRUCTIONS, &s.instructions.replace('\n', "\r\n"));
         show_key_state(ui, &s.model);
         set_text(
             ui.main,
@@ -1569,7 +1594,7 @@ fn on_plan(ui: &mut Ui, action: &str, result: Result<app::Plan, String>) {
                 SendMessageW(models, CB_ADDSTRING, None, Some(LPARAM(wide(&m).as_ptr() as isize)));
             }
         }
-        set_text(ui.main, ID_MODEL, &model);
+        set_field(ui.main, ID_MODEL, &model);
     }
     ui.plan = plan;
     show_plan(ui);
@@ -1583,7 +1608,7 @@ fn on_plan(ui: &mut Ui, action: &str, result: Result<app::Plan, String>) {
         && let Some(picked) = ui.plan.pick(&ui.settings.model)
     {
         model = picked;
-        set_text(ui.main, ID_MODEL, &model);
+        set_field(ui.main, ID_MODEL, &model);
         // A new model ends the running task: then it waits for Save.
         if ui.pill.busy() {
             append_history(ui.main, "Signed in with ChatGPT. Save in Settings to use it.");
@@ -1625,8 +1650,8 @@ fn plan_clicked(ui: &mut Ui) {
             0,
             &wide(&ui.plan.account.replace('&', "&&")),
         );
-        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Manage usage"));
-        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Sign out"));
+        let _ = AppendMenuW(menu, MF_STRING, 1, &wide(&tr("Manage usage")));
+        let _ = AppendMenuW(menu, MF_STRING, 2, &wide(&tr("Sign out")));
         let mut r = RECT::default();
         let _ = GetWindowRect(item(ui.main, ID_PLAN), &mut r);
         let flags = TPM_RETURNCMD | TPM_NONOTIFY;
@@ -1701,7 +1726,7 @@ fn save_from_window(ui: &mut Ui) {
             None => append_history(ui.main, "This model needs no key; the key was not saved."),
             Some(env) => match write_key(env, &key) {
                 Ok(()) => {
-                    set_text(ui.main, ID_KEY, "");
+                    set_field(ui.main, ID_KEY, "");
                     append_history(ui.main, &format!("Key saved as {env} in Credential Manager."));
                 }
                 Err(e) => append_history(ui.main, &e),
@@ -1746,7 +1771,7 @@ fn save_from_window(ui: &mut Ui) {
 
 fn message_box(owner: HWND, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     // SAFETY: plain strings, our own window as owner.
-    unsafe { MessageBoxW(Some(owner), &wide(text), w!("Freefall"), style | MB_SETFOREGROUND) }
+    unsafe { MessageBoxW(Some(owner), &wide(&tr(text)), w!("Freefall"), style | MB_SETFOREGROUND) }
 }
 
 /// The disclosure, asked once before anything is sent (a typed ask or push
@@ -1777,7 +1802,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             if !disclosed(ui) {
                 return;
             }
-            set_text(ui.main, ID_ASK, "");
+            set_field(ui.main, ID_ASK, "");
             if ui.pill.busy() {
                 hold(ui);
             }
@@ -1972,6 +1997,14 @@ fn show_pill(ui: &mut Ui) -> bool {
         };
         let dpi = GetDpiForWindow(h);
         let px = |v| scale(v, dpi);
+        let button_w = |&(id, w): &(i32, i32)| {
+            let (dc, mut r) = (GetDC(Some(h)), RECT::default());
+            let flags = DT_CALCRECT | DT_SINGLELINE;
+            look::text(dc, &get_text(h, id), font(Font::Strong, dpi), look::CARD, &mut r, flags);
+            ReleaseDC(Some(h), dc);
+            px(w).max(r.right + px(28))
+        };
+        let buttons: Vec<(i32, i32)> = buttons.iter().map(|b| (b.0, button_w(b))).collect();
         let area = work_area();
         let (area_w, area_h) = (area.right - area.left - px(48), area.bottom - area.top - px(48));
         let dc = GetDC(Some(h));
@@ -1991,7 +2024,7 @@ fn show_pill(ui: &mut Ui) -> bool {
         if !hint.is_empty() {
             side += hr.right + px(12);
         }
-        side += buttons.iter().map(|(_, w)| px(w + 8)).sum::<i32>();
+        side += buttons.iter().map(|(_, w)| w + px(8)).sum::<i32>();
         let field_w = if ui.pill.waits() { px(230) } else { 0 };
         if field_w > 0 {
             side += field_w + px(8);
@@ -2075,13 +2108,13 @@ fn show_pill(ui: &mut Ui) -> bool {
             let b = item(h, id);
             match buttons.iter().find(|(i, _)| *i == id) {
                 Some((_, bw)) => {
-                    x -= px(*bw);
+                    x -= *bw;
                     let _ = SetWindowPos(
                         b,
                         None,
                         x,
                         middle(px(36)),
-                        px(*bw),
+                        *bw,
                         px(36),
                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
@@ -2369,7 +2402,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
             show_point(ui, None, String::new());
         }
         ToUi::Say(text) => {
-            append_history(ui.main, &text);
+            append_said(ui.main, &text);
             // Live would hear the reply and answer it.
             if ui.settings.speak && ui.pill.live().is_none() {
                 let _ = ui.voice.send(Some(text));
@@ -2391,7 +2424,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
         ToUi::Live(app::Live::Off(why)) => live_ended(ui, why),
         ToUi::Live(app::Live::Text { mine, text, done }) => {
             if done && !text.trim().is_empty() {
-                append_history(ui.main, &format!("{}{}", if mine { "> " } else { "" }, text.trim()));
+                append_said(ui.main, &format!("{}{}", if mine { "> " } else { "" }, text.trim()));
             }
         }
         ToUi::Live(app::Live::Cost(_, refused)) => {
@@ -2439,8 +2472,8 @@ fn tray_menu(main: HWND) {
     // SAFETY: a popup menu of ours, destroyed after use.
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, w!("Open Freefall"));
-        let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, w!("Quit"));
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN, &wide(&tr("Open Freefall")));
+        let _ = AppendMenuW(menu, MF_STRING, ID_QUIT, &wide(&tr("Quit")));
         let mut p = POINT::default();
         let _ = GetCursorPos(&mut p);
         let _ = SetForegroundWindow(main);
@@ -2835,9 +2868,12 @@ fn window(
 /// The app: returns the process exit code.
 pub fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // SAFETY: a plain read. 0x0C: French, of any country.
+    lang::set_french(unsafe { GetUserDefaultUILanguage() } & 0x3FF == 0x0C);
     if let [flag, dir] = args.as_slice()
-        && flag == "--shots"
+        && flag.starts_with("--shots")
     {
+        lang::set_french(flag == "--shots-fr");
         return match shots(std::path::Path::new(dir)) {
             Ok(()) => 0,
             Err(e) => {
@@ -2850,7 +2886,7 @@ pub fn run() -> i32 {
         Ok(()) => 0,
         Err(e) => {
             // SAFETY: an owner-less message box.
-            unsafe { MessageBoxW(None, &wide(&e), w!("Freefall"), MB_ICONERROR) };
+            unsafe { MessageBoxW(None, &wide(&tr(&e)), w!("Freefall"), MB_ICONERROR) };
             1
         }
     }
@@ -2909,8 +2945,13 @@ fn create_windows() -> Result<Windows, String> {
     let field = control(pill, w!("EDIT"), "", style, Default::default(), [0; 4], ID_PILL_FIELD);
     // SAFETY: our own control; the string is copied.
     unsafe {
-        let cue = w!("What should change?").as_ptr() as isize;
-        SendMessageW(field, EM_SETCUEBANNER, Some(WPARAM(1)), Some(LPARAM(cue)));
+        let cue = wide(&tr("What should change?"));
+        SendMessageW(
+            field,
+            EM_SETCUEBANNER,
+            Some(WPARAM(1)),
+            Some(LPARAM(cue.as_ptr() as isize)),
+        );
         let _ = ShowWindow(field, SW_HIDE);
     }
     let overlay = window(
@@ -2952,7 +2993,7 @@ fn pump() {
     }
 }
 
-/// `freefall-app --shots DIR`: a picture of the window and of the pill in each
+/// `freefall-app --shots DIR` (`--shots-fr`: in French): a picture of the window and of the pill in each
 /// state, to check how they look. No brain, microphone or hot key; nothing is
 /// saved but the pictures.
 fn shots(dir: &std::path::Path) -> Result<(), String> {
@@ -3026,7 +3067,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     let plan = "signed_in=true\naccount=someone@example.com\nmodel=gpt-6-luna";
     ui.settings.plan_told = true;
     on_plan(&mut ui, "status", Ok(app::Plan::parse(plan)));
-    set_text(w.main, ID_MODEL, "chatgpt-plan:gpt-6-luna");
+    set_field(w.main, ID_MODEL, "chatgpt-plan:gpt-6-luna");
     show_key_state(&ui, "chatgpt-plan:gpt-6-luna");
     shoot("3b-settings-chatgpt", w.main, 0)?;
     toggle_main(w.main);

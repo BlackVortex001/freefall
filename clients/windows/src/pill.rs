@@ -2,6 +2,7 @@
 //! listens, works, asks or has just finished. Pure; `win/app.rs` draws it.
 
 use crate::app::{Live, ToUi};
+use crate::lang::tr;
 
 /// Longest reply or result shown; the window's history has all of it. A
 /// question is never cut: the person must see the whole link.
@@ -47,7 +48,7 @@ pub struct Pill {
 impl Pill {
     /// Live voice starts, or ended.
     pub fn set_live(&mut self, on: bool) {
-        self.live = on.then(|| ("Live: connecting…".into(), 0.0, false));
+        self.live = on.then(|| (tr("Live: connecting…").into(), 0.0, false));
         if matches!(self.phase, Phase::Hidden | Phase::Live | Phase::Done { .. }) {
             self.phase = self.rest();
         }
@@ -153,7 +154,7 @@ impl Pill {
         }
         if let (ToUi::Live(news), Some((words, usd, _))) = (m, self.live.as_mut()) {
             match news {
-                Live::On => *words = "Live: speak when you want".into(),
+                Live::On => *words = tr("Live: speak when you want").into(),
                 Live::Text { text, .. } if !text.trim().is_empty() => *words = text.clone(),
                 Live::Cost(now, _) => *usd = *now,
                 _ => {}
@@ -196,12 +197,12 @@ impl Pill {
             // The answer says more than "Done: <what was asked>".
             Some(l) if l.starts_with("Done: ") => {
                 if !done {
-                    self.reply.get_or_insert(l);
+                    self.reply.get_or_insert_with(|| tr(&l).into());
                 }
                 Phase::Done { ok: true }
             }
             Some(l) => {
-                self.reply = Some(l);
+                self.reply = Some(tr(&l).into());
                 Phase::Done { ok: false }
             }
             None if done => return,
@@ -222,23 +223,33 @@ impl Pill {
             Phase::Confirm => ("", mic),
             Phase::Live => {
                 let (words, usd) = self.live.as_ref().map_or(("", 0.0), |(w, u, _)| (w.as_str(), *u));
-                return (cut(words, MAX_CHARS), format!("{mic} · ${usd:.2}"));
+                return (cut(words, MAX_CHARS), tr(&format!("{mic} · ${usd:.2}")).into());
             }
             Phase::Listening { click: false } => ("Listening…", "let go of the keys to send"),
             Phase::Listening { click: true } => ("Listening…", ""),
             Phase::Working if self.live.is_some() => {
-                return (cut(&self.step, MAX_CHARS), format!("{mic} · Esc twice stops"));
+                return (
+                    cut(&tr(&self.step), MAX_CHARS),
+                    tr(&format!("{mic} · Esc twice stops")).into(),
+                );
             }
             Phase::Working if self.task.is_empty() => (self.step.as_str(), "Esc twice stops"),
-            Phase::Working => return (cut(&self.task, 60), format!("{} · Esc twice stops", self.step)),
+            Phase::Working => {
+                let hint = format!("{} · Esc twice stops", self.step);
+                return (cut(&self.task, 60), tr(&hint).into());
+            }
             Phase::Held => match &self.line {
                 Some(l) => (l.as_str(), mic),
                 None if self.held == Some(true) => ("On hold until the mouse rests", mic),
                 None => ("On hold", mic),
             },
-            Phase::Done { .. } => (self.reply.as_deref().unwrap_or_default(), mic),
+            // What the model answered is shown as it is.
+            Phase::Done { .. } => {
+                let reply = self.reply.as_deref().unwrap_or_default();
+                return (cut(reply, MAX_CHARS), tr(mic).into());
+            }
         };
-        (cut(main, MAX_CHARS), hint.into())
+        (cut(&tr(main), MAX_CHARS), tr(hint).into())
     }
 
     /// Seconds a finished pill stays: time to read it.

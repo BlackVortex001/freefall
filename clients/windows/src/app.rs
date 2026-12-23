@@ -11,6 +11,8 @@ use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::brain::Speaker;
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
+use crate::lang::tr;
+
 pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
 /// The model when none is saved: the scripted demo, no key and no network.
 pub const DEMO_MODEL: &str = "fake:demo";
@@ -602,7 +604,9 @@ pub fn confirm_wait(requested: f64, limit: f64) -> f64 {
 /// The countdown pill's text.
 pub fn countdown_text(summary: &str, left: f64) -> String {
     let left = left.ceil().max(0.0) as u64;
-    format!("{summary} in {left} s. Choose Now to do it; otherwise Freefall does not.")
+    // Two texts: what it asks about can hold any words.
+    let choice = format!("in {left} s. Choose Now to do it; otherwise Freefall does not.");
+    format!("{} {}", tr(summary), tr(&choice))
 }
 
 /// The environment variable a model's key goes in, as the brain reads it

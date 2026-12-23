@@ -57,7 +57,12 @@ jobs:
             if (Test-Path $cdb) { & $cdb -G -g -lines -y clients/target/debug -c ".exr -1;kn 40;q" $exe --shots shots | Select-Object -Last 70 }
             throw ("freefall-app ended with 0x{0:X8}" -f $p.ExitCode)
           }
-          Get-ChildItem shots
+          $p = Start-Process $exe -ArgumentList "--shots-fr", "shots/fr" -PassThru -RedirectStandardError shots-err.txt
+          $null = $p.Handle
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "no French pictures after 120 s" }
+          Get-Content shots-err.txt
+          if ($p.ExitCode -ne 0) { throw ("freefall-app ended with 0x{0:X8}" -f $p.ExitCode) }
+          Get-ChildItem shots -Recurse
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: Freefall-windows-shots
