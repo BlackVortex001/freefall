@@ -591,6 +591,21 @@ def test_late_disconnect_cleanup_does_not_turn_off_replacement():
     asyncio.run(run())
 
 
+def test_a_failed_live_step_is_told_on_windows_without_its_text():
+    async def run(platform, status):
+        s, _ = local_session()
+        s.platform, s.emit = platform, AsyncMock()
+        s.live_act = AsyncMock(return_value=[status])
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        await agent._tool(LiveEvent("tool_call", call_id="c", name="act", args={"lines": ['type "my secret"']}))
+        return [c.kwargs["message"] for c in s.emit.await_args_list if c.args[0] == "error"]
+
+    failed = 'type "my secret" (error: stale_target)'
+    assert asyncio.run(run("windows", failed)) == ["Live: act: error: stale_target"]
+    assert asyncio.run(run("windows", 'type "my secret" (ok)')) == []
+    assert asyncio.run(run("macos", failed)) == []
+
+
 def test_live_agent_end_to_end_with_fake_backend():
     async def run():
         s, seen = local_session()

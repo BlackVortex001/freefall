@@ -114,6 +114,9 @@ pub fn live_over(quiet: std::time::Duration, left: std::time::Duration, usd: f64
     }
 }
 
+pub const LIVE_CANNOT_OPEN: &str =
+    "Error: Live opens apps only in Drive mode, with Private mode empty. Choose Drive above, then start Live again.";
+
 pub const LIVE_DAY_OVER: &str = "Live voice reached its limit for today. You can change it in Settings.";
 
 /// Window -> worker thread.

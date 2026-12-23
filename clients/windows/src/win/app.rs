@@ -916,6 +916,9 @@ fn live_clicked(ui: &mut Ui) {
     if message_box(ui.main, app::LIVE_CONSENT, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
         return;
     }
+    if ui.settings.mode != Mode::Drive || !ui.settings.private.is_empty() {
+        append_history(ui.main, app::LIVE_CANNOT_OPEN);
+    }
     let _ = ui.voice.send(None);
     ui.pill.set_live(true);
     if ui.settings.mode == Mode::Drive {

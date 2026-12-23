@@ -344,6 +344,12 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Live: OpenAI said {}", "Live : OpenAI a répondu {}"),
     (
+        "Live opens apps only in Drive mode, with Private mode empty. Choose Drive above, then start Live again.",
+        "Live n'ouvre des applis qu'en mode Drive, avec le Mode privé vide. Choisissez Drive en haut, puis relancez Live.",
+    ),
+    ("Live: act: {}", "Live : l'action a échoué : {t}"),
+    ("could not find {} on screen", "{} est introuvable à l'écran"),
+    (
         "{}. Check Settings > Privacy > Microphone.",
         "{t}. Vérifiez Paramètres > Confidentialité et sécurité > Microphone.",
     ),
@@ -573,7 +579,8 @@ mod tests {
             joined.push_str(line);
         }
         // Pieces the code puts together only when it says them.
-        const JOINED_WHEN_SAID: [&str; 6] = [
+        const JOINED_WHEN_SAID: [&str; 7] = [
+            "Live: act: ",
             "microphone: no microphone: ",
             " turns without finishing",
             " turn without finishing",

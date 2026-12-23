@@ -280,6 +280,15 @@ def act_failed(status: str) -> bool:
     return outcome.startswith(_ACT_FAIL)
 
 
+def why_failed(result: dict) -> str:
+    """Why a tool call did nothing, without the text it was to type (it can
+    be private, and this is shown on screen)."""
+    error = str(result.get("error") or "failed")
+    if error.startswith("bad line "):
+        return "the model wrote a line Freefall does not know"
+    return _trailing_group(error) or error
+
+
 class LiveAgent:
     def __init__(
         self,
@@ -635,6 +644,9 @@ class LiveAgent:
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
         await self._reply(ev, result)
+        if not result.get("ok", True) and getattr(self.s, "platform", None) == "windows":
+            # The model may stay silent about it: the person must not see "nothing".
+            await self.s.emit("error", code="live", message=f"Live: {ev.name}: {why_failed(result)}"[:300])
 
     async def _reply(self, ev: LiveEvent, result: dict) -> None:
         if ev.call_id:
