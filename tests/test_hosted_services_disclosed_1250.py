@@ -25,6 +25,7 @@ from freefall import cli
 from freefall import config as config_mod
 from freefall import server as server_mod
 from freefall.config import Config
+from freefall.safety import egress
 from freefall.server.dispatch import MissingKey
 
 HOSTED_DECIDER = Config().decider
@@ -74,6 +75,15 @@ def test_only_named_hosted_keeps_unnamed_jobs_on_this_computer(env, capsys):
     )
     assert f"push to talk does not send your voice to {HOSTED_STT}" in out
     assert "Settings > Voice" not in out  # the Windows client has no Settings window
+    # Live finds what to click with the named planner: its key is there, and
+    # no other company gets the screen.
+    assert cfg.grounder == PLANNER
+
+
+def test_only_named_hosted_keeps_a_named_grounder(env):
+    cfg = Config(provider=PLANNER, grounder="gemini:named", named=frozenset({"grounder"}))
+    egress.keep_unnamed_local(cfg, "why")
+    assert cfg.grounder == "gemini:named"
 
 
 def test_only_named_hosted_keeps_what_the_user_named(env):

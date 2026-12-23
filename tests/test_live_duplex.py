@@ -431,7 +431,7 @@ def _duplex_agent(model="gemini-live-duplex-1"):
     started, release = asyncio.Event(), asyncio.Event()
     ran: list[list[str]] = []
 
-    async def live_act(lines):
+    async def live_act(lines, named=""):
         ran.append(lines)
         started.set()
         await release.wait()  # a slow line: still running when the user talks

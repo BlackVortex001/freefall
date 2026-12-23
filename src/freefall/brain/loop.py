@@ -30,6 +30,7 @@ from ..commands import (
     MAX_STROKE_POINTS,
     MAX_STROKES_PER_TURN,
     MUTATING,
+    POINTER,
     NORM1000,
     Command,
     LineParser,
@@ -45,6 +46,7 @@ from ..decide.base import Decider
 from ..open_links import SCHEME
 from ..providers.base import Message, Provider, ProviderError, blip_delay, next_step, unreadable_reply
 from ..redact import error_text
+from ..decide.local import risky
 from ..safety.gate import (
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
@@ -423,6 +425,9 @@ class Brain:
         self._refocus_due = False
         self._refocus_target: int | None = None
         self._answered_in: int | None = None
+        # What the caller of a direct click says it lands on (Live's @"target"),
+        # for the gate: often no element table names it.
+        self.named_target = ""
         # The target this line was refocused to; re-read right before the send.
         self._send_to: int | None = None
         # An approved click left the app the user answered in (the terminal)
@@ -987,7 +992,10 @@ class Brain:
             hit = None
         if not keeps_app(cmd, hit, focus_before, held, self.clicks_keep_app()):
             self._plan_app = None
-        return {"targets": targets, "held": held, "app": app}
+        # Only a name that must ask is passed: a harmless one would lower the
+        # score that the task and the recent lines give.
+        under = self.named_target if v in POINTER and risky(self.named_target) else ""
+        return {"targets": targets, "held": held, "app": app, "under": under}
 
     async def _let_go_before_exit(self, why: str) -> None:
         """A run is ending (done, early done, max turns, timeout, an

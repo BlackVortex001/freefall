@@ -41,7 +41,7 @@ Tools:
 - act(lines): run Freefall command lines in order, one per item:
     click @"target"    double @"target"    move @"target"    scroll @"target" 0 5
     type "text"        press enter         press {"ctrl" if sys.platform == "win32" else "cmd"}+a       wait 300
-  @"target" is a short description of a visible element ("search field", "Search button", "second result"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
+  @"target" is a short description of a visible element ("search field", "Search button", "second result"), with the words written on it when it has some ("Envoyer"); Freefall locates it. A ref from find (@t1) also works. Never write pixel coordinates.
   To fill a field: click @"the field", then type "text", then press enter if it should submit.
 - find(target): check whether an element exists and where; returns a ref like t1.
 - check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.
@@ -65,7 +65,10 @@ def live_prompt(*, language: str = "", opens: bool = False, dry_run: bool = Fals
         LIVE_PROMPT,
         f"{reply}, whatever the language of the screen or of these instructions.",
         "Asked to do something in an app (a calculation in the calculator), do it there: "
-        "never only say the answer, and never ask the user to do a step you can do.",
+        "never only say the answer, and never ask the user to do a step you can do. "
+        "Say it is done, or give a result, only once the act has run and the app shows it. If the act failed, say so.",
+        "Prefer the keyboard when the app takes it, it is faster than clicking: in the calculator, "
+        'once it is in front, type "23+25=" (no press enter); do not click its buttons.',
     ]
     if opens:
         parts.append(
@@ -708,6 +711,21 @@ class LiveAgent:
                     return None, f'{line!r}: use @"description" or a find ref, not raw coordinates'
         return resolved, None
 
+    def _named(self, line: str, resolved: str) -> str:
+        """What a pointer line lands on, in words: the names it was given and
+        the label of every ref near its points (the lookup just made one)."""
+        p = parse_line(resolved)
+        if not isinstance(p, Command) or p.verb not in POINTER:
+            return ""
+        names = [m.group(1) or m.group(2) for m in REF.finditer(line) if not m.group(3)]
+        points = [(p.args[x], p.args[y]) for x, y in (("x", "y"), ("x1", "y1"), ("x2", "y2")) if x in p.args]
+        names += [
+            f.label
+            for f in self.refs.values()
+            if any(abs(f.x - x) <= RAW_TOLERANCE_PX and abs(f.y - y) <= RAW_TOLERANCE_PX for x, y in points)
+        ]
+        return "; ".join(names)
+
     async def tool_act(self, lines: list[str] | str = ()) -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
@@ -738,7 +756,7 @@ class LiveAgent:
                     resolved, err = await self._resolve_line(line.strip())
                     if err:
                         return {"ok": False, "done": done, "error": err}
-                    out = await self.s.live_act([resolved])
+                    out = await self.s.live_act([resolved], self._named(line, resolved))
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()

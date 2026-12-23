@@ -212,7 +212,9 @@ class ProviderGrounder:
         self.input_tokens = 0
         self.output_tokens = 0
 
-    async def locate(self, target: str, frame: Frame) -> tuple[int, int] | None:
+    async def locate(self, target: str, frame: Frame) -> tuple[int, int, str] | None:
+        """The point, and the words the model read there: the safety check
+        needs what is clicked, not only what was asked for."""
         from ..commands import GRID, NORM1000, coordinate_space, grid_to_frame
 
         grid = coordinate_space(self.provider) == NORM1000  # e.g. Gemini models point on a 0-1000 grid
@@ -223,28 +225,33 @@ class ProviderGrounder:
         )
         prompt = (
             f"Click the center of: {target}.\n"
-            f'Reply with exactly one line `click X Y` {units}, or `say "not found"` if it is not visible.'
+            f'Reply with one line `click X Y` {units}, then one line `say "TEXT"` with the words written on or '
+            'beside that element (its icon in one word if it has none), or only `say "not found"` if it is not visible.'
         )
         msgs = [
-            Message("system", "You are a GUI grounding model. Output one command line only."),
+            Message("system", "You are a GUI grounding model. Output only the command lines asked for."),
             Message("user", prompt),
         ]
         text = ""
         self.calls += 1
-        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=200):
+        # Two short lines, after what a thinking model spends first.
+        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=1000):
             text += chunk
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
         self.output_tokens += getattr(t, "output_tokens", 0) or 0
+        point, seen = None, ""
         for line in text.splitlines():
             if grid:
                 p = parse_line(line, width=GRID + 1, height=GRID + 1)
                 p = grid_to_frame(p, frame.width, frame.height) if isinstance(p, Command) else p
             else:
                 p = parse_line(line, width=frame.width, height=frame.height)
-            if isinstance(p, Command) and p.verb in POINTER and "x" in p.args:
-                return int(p.args["x"]), int(p.args["y"])
-        return None
+            if isinstance(p, Command) and p.verb in POINTER and "x" in p.args and point is None:
+                point = int(p.args["x"]), int(p.args["y"])
+            elif isinstance(p, Command) and p.verb == "say":
+                seen = p.args["text"]
+        return (*point, seen) if point else None
 
 
 AxQuery = Callable[[], Awaitable[list[dict] | None]]
@@ -383,7 +390,12 @@ class Resolver:
             if pt:
                 self.stats["grounder"] += 1
                 return Found(
-                    pt[0], pt[1], target, f"grounder:{self.grounder.name}", (time.perf_counter() - t0) * 1000, 0.7
+                    pt[0],
+                    pt[1],
+                    f"{target} ({pt[2]})" if pt[2] else target,
+                    f"grounder:{self.grounder.name}",
+                    (time.perf_counter() - t0) * 1000,
+                    0.7,
                 )
         self.stats["miss"] += 1
         return None

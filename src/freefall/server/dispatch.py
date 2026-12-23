@@ -659,7 +659,10 @@ class SessionBrain(Brain):
         await self.report_updates()
         return result
 
-    async def raw(self, lines):
+    async def raw(self, lines, named=""):
+        """Run direct lines. `named`: what their click lands on, in the
+        caller's words, so that the gate asks before one on Send or Delete."""
+        self.named_target = named
         frame = self.ring.newest()
         if not frame or not lines:
             raise ValueError("need a frame and at least one command")

@@ -97,7 +97,8 @@ def keep_local(cfg: Config) -> list[str]:
 
 def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:v3") -> list[str]:
     """The safety check and speech-to-text the user did not name stay on this
-    computer: the offline 'local' checker, and push to talk off. Used by
+    computer: the offline 'local' checker, and push to talk off. Live voice
+    finds what to click with the planner's model. Used by
     keep_local, and by `serve --only-named-hosted` (the Windows client's
     bundled brain, which inherits the shell's keys: a key in the environment
     alone never sends anything to that company). `why` starts each note.
@@ -117,6 +118,10 @@ def keep_unnamed_local(cfg: Config, why: str, voice_hint: str = "--stt parakeet:
             "or set stt to choose a hosted one"
         )
         cfg.stt = "off"
+    if "grounder" not in cfg.named and cfg.grounder and not is_local("provider", cfg.grounder, cfg):
+        # The planner sees the screen anyway, and has its key. "": none.
+        named = "provider" in cfg.named or is_local("provider", cfg.provider, cfg)
+        cfg.grounder = cfg.provider if named else ""
     return notes
 
 

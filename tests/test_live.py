@@ -6,6 +6,7 @@ import base64
 import json
 import math
 from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -14,6 +15,7 @@ from PIL import Image
 from freefall.config import Config
 from freefall.elements import ElementStore
 from freefall.live import Resolver, make_backend, match_ax
+from freefall.live.resolve import Found
 from freefall.live.agent import QUEUED_AFTER_DENY, LiveAgent, act_failed, voiced
 from freefall.live.base import LiveEvent, Usage, resample_pcm16
 from freefall.live.fake import FakeLiveBackend
@@ -196,7 +198,7 @@ def test_openai_session_update_has_tools_and_vad():
 
 
 def test_live_is_told_the_language_and_how_to_open_apps(monkeypatch):
-    async def prompt(mode, language="fr", capabilities=("open",)):
+    async def prompt(mode, language="fr", capabilities=("open", "ax.query")):
         s, _ = local_session()
         s.local, s.platform, s.mode, s.capabilities = False, "windows", mode, set(capabilities)
         s.cfg.stt_language = language
@@ -204,6 +206,7 @@ def test_live_is_told_the_language_and_how_to_open_apps(monkeypatch):
         backend.connect = AsyncMock()
         monkeypatch.setattr("freefall.live.make_backend", lambda *a, **k: backend)
         await s.live_start()
+        assert s.live.resolver.ax_query is None  # no target app: the client would answer with nothing
         await s.live_stop()
         return backend.connect.await_args.args[0]
 
@@ -783,9 +786,9 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
         acted: list[list[str]] = []
         real_live_act = s.live_act
 
-        async def live_act(lines):
+        async def live_act(lines, named=""):
             acted.append(list(lines))
-            return await real_live_act(lines)
+            return await real_live_act(lines, named)
 
         s.live_act = live_act
         agent = LiveAgent(s, FakeLiveBackend(), None, None)
@@ -817,6 +820,48 @@ def test_live_discarded_reply_never_runs_or_reaches_the_gate(monkeypatch, comple
     assert [entry["agent"] for entry in agent.trace if "agent" in entry] == ["Done."]
     assert not any("rm -rf" in json.dumps(entry) for entry in agent.trace)
     assert not any("rm -rf" in json.dumps(e) for e in events if e["type"] != "live.transcript")
+
+
+def test_a_live_click_found_on_the_picture_is_checked_by_its_name(monkeypatch):
+    # No element table (Windows, whole screen): the gate would see a bare
+    # `click X Y`, and a click on Send would run without asking.
+    from freefall.safety.gate import SafetyGate
+
+    seen = []
+    real_assess = SafetyGate.assess
+
+    async def spy_assess(self, cmd, *args, **kwargs):
+        v = await real_assess(self, cmd, *args, **kwargs)
+        seen.append(v.action)
+        return v
+
+    monkeypatch.setattr(SafetyGate, "assess", spy_assess)
+
+    async def run(line, *refs, found="x"):
+        s, _ = local_session()
+        s.ws = AsyncMock()
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        agent.resolver = SimpleNamespace(find=AsyncMock(return_value=Found(100, 100, found, "grounder:fake", 1.0)))
+        agent.refs = {f"t{i}": Found(200, 200, label, "grounder:fake", 1.0) for i, label in enumerate(refs, 1)}
+        seen.clear()
+        try:
+            task = asyncio.create_task(agent.tool_act([line]))
+            while not seen and not task.done():
+                await asyncio.sleep(0)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        finally:
+            await s.close()
+        return list(seen)
+
+    assert asyncio.run(run('click @"seven"')) == ["allow"]
+    assert asyncio.run(run('click @"Envoyer"')) == ["confirm"]
+    # Asked for in other words: what was read on the button counts too.
+    assert asyncio.run(run('click @"blue button"', found="blue button (Envoyer)")) == ["confirm"]
+    assert asyncio.run(run("click @t1", "Supprimer")) == ["confirm"]
+    assert asyncio.run(run("click @t1", "Passer la commande")) == ["confirm"]
+    assert asyncio.run(run('click @"mot de passe"')) == ["confirm"]
+    assert asyncio.run(run("click 203 200", "Delete")) == ["confirm"]
 
 
 def test_scripted_models_need_dry_run_or_a_declared_target_app():
@@ -857,11 +902,11 @@ def test_grounder_follows_the_provider_coordinate_space():
         return g
 
     frame = Frame(jpeg(1000, 800), 1000, 800, 0.0)
-    grid = Stub("norm1000", "click 500 500")
-    assert asyncio.run(grounder(grid).locate("Search", frame)) == (500, 400)
+    grid = Stub("norm1000", 'click 500 500\nsay "Go"')
+    assert asyncio.run(grounder(grid).locate("Search", frame)) == (500, 400, "Go")
     assert "0-1000 grid" in grid.prompt
     px = Stub("pixels", "click 500 500")
-    assert asyncio.run(grounder(px).locate("Search", frame)) == (500, 500)
+    assert asyncio.run(grounder(px).locate("Search", frame)) == (500, 500, "")
     assert "1000x800" in px.prompt
 
 
@@ -925,7 +970,7 @@ def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
         agent.last_act_t = None
         seen = []
 
-        async def live_act(lines):
+        async def live_act(lines, named=""):
             seen.append(lines[0])
             if len(seen) == 1:
                 return [f"{lines[0]} (denied: risky element {name} (not confirmed))"]
@@ -952,7 +997,7 @@ def test_tool_act_does_not_stop_after_typing_those_words():
         agent.last_act_t = None
         seen = []
 
-        async def live_act(lines):
+        async def live_act(lines, named=""):
             seen.append(lines[0])
             if lines[0].startswith("press"):
                 return [f"{lines[0]} (denied: risk 1.00 (not confirmed))"]

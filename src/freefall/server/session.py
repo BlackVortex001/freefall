@@ -1610,11 +1610,13 @@ class Session:
                         grounder = ProviderGrounder(cfg.grounder, cfg)
                     except Exception:
                         grounder = None
-                ax = self.ax_query if "ax.query" in self.capabilities else None
+                mac = resolve_platform(self.platform) == "macos"
+                # Off macOS a client reads only its target app: without one its
+                # answer is always empty, and asking again only costs time.
+                ax = self.ax_query if "ax.query" in self.capabilities and (mac or self.target_app) else None
                 decider = get_decider(cfg.decider, cfg)
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
-                mac = resolve_platform(self.platform) == "macos"
                 prompt = live_prompt(
                     language=language_name(cfg.stt_language),
                     opens=(not self.local and self.mode != "guide") if mac else self.opens_off_mac(self.mode),
@@ -1715,8 +1717,9 @@ class Session:
         finally:
             self.acting, self.acting_owner = False, None
 
-    async def live_act(self, lines):
+    async def live_act(self, lines, named=""):
         """Live tool `act`: the same path as MCP act (safety gate, modes).
+        `named`: what a click lands on (dispatch.raw).
 
         Takes the one acting turn before the first await. Otherwise a typed
         task, an instant command, or `task` delegate can start while this
@@ -1734,7 +1737,7 @@ class Session:
                 return [self.held_message()]
             await self.fresh()
             try:
-                return await self.brain().raw(lines)
+                return await self.brain().raw(lines, named)
             finally:
                 await self.label("Listening")
 
