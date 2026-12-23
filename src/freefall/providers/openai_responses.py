@@ -7,6 +7,8 @@ from dataclasses import asdict
 
 import httpx
 
+from ..config import http_verify
+
 from ._http import _safe_error_text
 from .base import Frame, Message, ProviderError, StreamTiming, parse_retry_after
 
@@ -55,7 +57,7 @@ class OpenAIResponses:
         key = self.api_key or os.environ.get("OPENAI_API_KEY")
         if not key:
             raise ProviderError("no OpenAI API key (set OPENAI_API_KEY)")
-        async with httpx.AsyncClient(timeout=60) as client:
+        async with httpx.AsyncClient(timeout=60, verify=http_verify()) as client:
             async with client.stream(
                 "POST",
                 f"{self.base_url}/responses",

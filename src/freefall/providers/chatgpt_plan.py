@@ -29,6 +29,8 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
 
+from ..config import http_verify
+
 from ..app_notes import locked, replace_json
 from ..datadir import PLAN_FILE
 from ._http import USER_AGENT
@@ -186,7 +188,7 @@ class Plan:
 
     # ------------------------------------------------------------ the network
     def _http(self) -> httpx.Client:
-        return httpx.Client(timeout=HTTP_TIMEOUT_S, headers={"user-agent": USER_AGENT})
+        return httpx.Client(verify=http_verify(), timeout=HTTP_TIMEOUT_S, headers={"user-agent": USER_AGENT})
 
     def access_token(self, refused: str | None = None) -> str:
         """A token good for a minute or more, renewed when needed or when the

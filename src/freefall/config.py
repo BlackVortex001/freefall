@@ -15,12 +15,16 @@ from __future__ import annotations
 import ipaddress
 import math
 import os
+import ssl
 import sys
 import tomllib
+from contextlib import suppress
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+import certifi
 
 # vendor -> env var names tried in order
 DEFAULT_KEY_ENVS: dict[str, list[str]] = {
@@ -142,6 +146,33 @@ def _is_loopback(host: str | None) -> bool:
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
         ip = ip.ipv4_mapped
     return ip.is_loopback
+
+
+def tls_context() -> ssl.SSLContext:
+    """Checks a server's certificate against certifi's authorities and, on
+    Windows, also those Windows trusts, as browsers there do: an antivirus or
+    a company proxy that inspects HTTPS signs with its own, found only there."""
+    ctx = ssl.create_default_context(cafile=certifi.where())
+    if sys.platform == "win32":
+        # Not load_default_certs(): it also makes the intermediates (CA) trust
+        # anchors, and ignores the certificates Windows blocks (Disallowed).
+        blocked = {der for der, _, _ in ssl.enum_certificates("Disallowed")}
+        for der, encoding, trust in ssl.enum_certificates("ROOT"):
+            for_servers = trust is True or ssl.Purpose.SERVER_AUTH.oid in trust
+            if encoding == "x509_asn" and for_servers and der not in blocked:
+                with suppress(ssl.SSLError):
+                    ctx.load_verify_locations(cadata=der)
+        # Those local authorities often miss extensions that Python 3.13 began
+        # to require; the chain, dates and host name are still checked.
+        ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
+    return ctx
+
+
+def http_verify() -> ssl.SSLContext | bool:
+    """`verify=` for httpx: its own default off Windows, or where the person
+    named their authorities (SSL_CERT_FILE, SSL_CERT_DIR)."""
+    named = os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR")
+    return tls_context() if sys.platform == "win32" and not named else True
 
 
 def ws_proxy(url: str) -> bool | None:

@@ -27,7 +27,7 @@ from typing import Any, Callable
 
 import httpx
 
-from .config import Config
+from .config import Config, http_verify
 
 CATALOG_VENDORS = ("openrouter", "vercel")
 TTL_S = 24 * 3600
@@ -147,6 +147,7 @@ def fetch(url: str, transport: httpx.BaseTransport | None = None) -> Any:
     with httpx.Client(
         timeout=TIMEOUT,
         transport=transport,
+        verify=http_verify(),
         follow_redirects=False,
         trust_env=False,
         headers={"user-agent": USER_AGENT, "accept": "application/json"},

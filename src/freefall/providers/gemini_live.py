@@ -14,17 +14,15 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import ssl
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Callable, Mapping, Sequence
 from urllib.parse import urlparse
 
-import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from ..config import ws_proxy
+from ..config import tls_context, ws_proxy
 from ..redact import redact
 from .base import Frame, Message, ProviderError, StreamTiming, ToolSpec
 
@@ -253,7 +251,7 @@ class GeminiLiveSession:
         """Open the WebSocket, send `setup`, and wait for `setupComplete`."""
         self._closed = False
         url = build_ws_url(self.base_url)
-        ssl_ctx = ssl.create_default_context(cafile=certifi.where()) if url.startswith("wss://") else None
+        ssl_ctx = tls_context() if url.startswith("wss://") else None
         self._ws_cm = connect(
             url,
             ssl=ssl_ctx,

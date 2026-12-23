@@ -8,7 +8,7 @@ from typing import Any, AsyncIterator
 
 import httpx
 
-from ..config import _is_loopback
+from ..config import _is_loopback, http_verify
 from ..redact import redact_provider_text
 from .base import ProviderError, StreamTiming, parse_retry_after
 
@@ -52,6 +52,7 @@ def client(base_url: str = "") -> httpx.AsyncClient:
     if entry is None or entry[0] is not loop or entry[1].is_closed:
         # Match doctor: a local model should not require NO_PROXY to be reachable.
         c = httpx.AsyncClient(
+            verify=http_verify(),
             timeout=timeout_for(base_url),
             headers={"user-agent": USER_AGENT},
             trust_env=not _is_loopback(httpx.URL(base_url).host),

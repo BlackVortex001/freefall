@@ -29,6 +29,8 @@ from typing import Callable, Iterable
 
 import httpx
 
+from ..config import http_verify
+
 RATE = 16_000
 THREADS = 4  # more is slower for Parakeet on the machines measured
 CHUNK = 1 << 20
@@ -254,7 +256,7 @@ def install(
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
     total = sum(size for _, size, _ in model.files.values())
     done = 0
-    client = http or httpx.Client(follow_redirects=True, timeout=httpx.Timeout(30.0))
+    client = http or httpx.Client(verify=http_verify(), follow_redirects=True, timeout=httpx.Timeout(30.0))
     try:
         for name, (remote, size, sha) in model.files.items():
             target = folder / name

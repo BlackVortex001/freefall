@@ -35,16 +35,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import ssl
 import time
 from io import BytesIO
 from typing import Any, AsyncIterator, Callable, Sequence
 
-import certifi
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
-from ..config import ws_proxy
+from ..config import tls_context, ws_proxy
 from ..providers.base import ProviderError
 from ..redact import redact
 from ..types import Frame, ToolSpec
@@ -174,7 +172,7 @@ class GeminiInteractionsBackend:
         return 0.0  # the keepalive never lets the session go idle
 
     async def _open(self) -> None:
-        ctx = ssl.create_default_context(cafile=certifi.where()) if self.url.startswith("wss://") else None
+        ctx = tls_context() if self.url.startswith("wss://") else None
         self._cm = self._connect(
             self.url,
             ssl=ctx,

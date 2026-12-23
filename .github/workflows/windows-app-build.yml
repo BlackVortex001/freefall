@@ -86,6 +86,32 @@ jobs:
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
           rustup default "$RUST_TOOLCHAIN"
+      - name: Certificates on real Windows (an antivirus that inspects HTTPS)
+        shell: bash
+        # The runner is thrown away: only here is a test authority added to Windows.
+        run: |
+          python -m pip install --quiet -e . pytest==9.2.0
+          cat > tests/test_real_store.py <<'EOF'
+          import socket, ssl, subprocess
+          import pytest
+          from test_tls_windows_store import inspected, shake
+          from freefall.config import tls_context
+
+          def test_real_store(inspected, tmp_path):
+              server, ca = inspected
+              with pytest.raises(ssl.SSLCertVerificationError):
+                  shake(server, tls_context())
+              (tmp_path / "ca.cer").write_bytes(ca)
+              subprocess.run(["certutil", "-addstore", "Root", str(tmp_path / "ca.cer")], check=True)
+              try:
+                  shake(server, tls_context())
+              finally:
+                  subprocess.run(["certutil", "-delstore", "Root", "Antivirus Root"], check=True)
+              with socket.create_connection(("api.openai.com", 443), 20) as s:
+                  tls_context().wrap_socket(s, server_hostname="api.openai.com").close()
+          EOF
+          python -m pytest -q -p no:cacheprovider tests/test_tls_windows_store.py tests/test_real_store.py
+          rm tests/test_real_store.py
       - name: Build the MSI
         shell: pwsh
         # Each build its own version (0.3.<run>), so an update replaces the last one.
