@@ -1705,3 +1705,99 @@ fn speaking_up_during_a_question_holds_the_task_before_the_no() {
     label(&mut c, &mut brain, "Listening");
     assert_eq!(c.held(), None);
 }
+
+/// Types `cmds` while the brain says `news` at the `at`th look at the person.
+/// Gives what was typed and each command's error.
+fn typed_until(at: usize, news: (&'static str, Value), cmds: Value) -> (String, Vec<String>) {
+    let (mut c, brain, h) = drive_session();
+    let brain = std::rc::Rc::new(std::cell::RefCell::new(brain));
+    let (said, mut looks) = (brain.clone(), 0);
+    c.set_user_monitor(Box::new(move || {
+        looks += 1;
+        if looks == at {
+            said.borrow_mut().say(news.0, news.1.clone());
+        }
+        Vec::new()
+    }));
+    brain.borrow_mut().say("computer.commands", json!({ "cmds": cmds }));
+    c.pump(T).unwrap();
+    let r = brain.borrow_mut().expect("computer.command.results");
+    let errors = r["results"].as_array().unwrap().iter();
+    let errors = errors.map(|r| r["error"].as_str().unwrap_or_default().to_string());
+    let posted = h.posted.borrow();
+    let text = posted.iter().map(|(_, e)| match e {
+        PlannedEvent::Unicode { text } => text.clone(),
+        PlannedEvent::KeyDown { key } => format!("<{key}>"),
+        _ => String::new(),
+    });
+    (text.collect(), errors.collect())
+}
+
+/// I1: once the person speaks, a long text stops where it is, says how far it
+/// got, and nothing of the old plan follows.
+#[test]
+fn speech_stops_a_long_text_and_what_follows_it() {
+    let long = "abcdefghij".repeat(10);
+    let cmds = || json!([cmd("c1", &format!("type \"{long}\"")), cmd("c2", "press enter")]);
+    let speaks = ("live.activity", json!({"who": "user", "active": true}));
+    let (text, errors) = typed_until(3, speaks, cmds());
+    assert_eq!(text, long[..40], "{errors:?}");
+    assert!(
+        errors[0].starts_with("suspended: ") && errors[0].contains("40 of 100"),
+        "{errors:?}"
+    );
+    assert!(errors[1].starts_with("suspended: "), "{errors:?}");
+    let held = ("computer.label.updated", json!({"label": "On hold"}));
+    assert_eq!(typed_until(2, held, cmds()).0, long[..20]);
+    // The end of their words, or the agent's own voice, stops nothing.
+    let quiet = ("live.activity", json!({"who": "user", "active": false}));
+    let (text, errors) = typed_until(3, quiet, cmds());
+    assert!(
+        text.starts_with(&long) && errors.iter().all(String::is_empty),
+        "{errors:?}"
+    );
+}
+
+/// A long text goes on only in the window it began in.
+#[test]
+fn a_long_text_stops_when_another_window_comes_forward() {
+    let fields = [field(Secret::No, 1), field(Secret::No, 1), field(Secret::No, 2)];
+    let (ok, text, _, error) = typed(true, &fields, &format!("type \"{}\"", "x".repeat(100)));
+    assert_eq!((ok, text.len()), (false, 40));
+    assert!(error.contains("40 of 100"), "{error}");
+}
+
+/// The brain holds a task too, when the person speaks in Live: it shows as
+/// held and Resume sends it on.
+#[test]
+fn a_hold_of_the_brain_can_be_resumed_here() {
+    let (mut c, mut brain, _h) = steer_session();
+    label(&mut c, &mut brain, "On hold");
+    assert_eq!(c.held(), Some(false));
+    c.resume().unwrap();
+    brain.expect("task.resume");
+    label(&mut c, &mut brain, "Thinking");
+    assert_eq!(c.held(), None);
+}
+
+/// Nothing stays pressed while they speak; a mouse that only moves changes
+/// nothing, but Pause makes the hold theirs.
+#[test]
+fn a_hold_of_the_brain_lets_go_and_can_become_theirs() {
+    let (mut c, mut brain, h) = steer_session();
+    c.set_user_monitor(monitor(vec![vec![], vec![], vec![moved()]]));
+    command(&mut brain, &mut c, json!([cmd("c1", "hold shift")]));
+    assert!(!h.held.borrow().names().is_empty());
+    label(&mut c, &mut brain, "On hold");
+    assert!(h.held.borrow().names().is_empty());
+    while !brain.idle() {}
+    for _ in 0..3 {
+        c.poll_user().unwrap();
+    }
+    assert_eq!(c.held(), Some(false));
+    assert!(brain.idle(), "a mere move is no pause of theirs");
+    c.pause(false).unwrap();
+    assert_eq!(brain.expect("computer.input.nack")["scope"], "user-input");
+    label(&mut c, &mut brain, "Thinking"); // sent before the brain read it
+    assert_eq!(c.held(), Some(false));
+}

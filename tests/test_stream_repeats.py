@@ -152,6 +152,7 @@ def test_a_live_tool_call_delivered_again_runs_once():
     agent.tasks = set()
     agent._tool_tasks, agent._cancelled_calls, agent._answered = {}, set(), {}
     agent.repeated_calls = 0
+    agent.closed, agent.turn, agent.open = False, 0, {}
     agent.trace = []
     agent.heard_stop, agent._barged = False, set()
 
@@ -163,7 +164,7 @@ def test_a_live_tool_call_delivered_again_runs_once():
 
     agent.s = S()
 
-    async def tool(ev):
+    async def tool(ev, call):
         ran.append(ev.call_id)
         await agent._reply(ev, {"ok": True, "n": len(ran)})
 

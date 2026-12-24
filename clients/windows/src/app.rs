@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 
 use freefall_client_core::lines::{self, Line};
 use freefall_client_core::plan::Mapping;
-use freefall_client_core::protocol::brain::Speaker;
+use freefall_client_core::protocol::brain::{LiveState, Speaker};
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
 use crate::journal;
@@ -140,6 +140,29 @@ pub const LIVE_CANNOT_OPEN: &str =
     "Error: Live opens apps only in Drive mode, with Private mode empty. Choose Drive above, then start Live again.";
 
 pub const LIVE_DAY_OVER: &str = "Live voice reached its limit for today. You can change it in Settings.";
+
+/// Which Live session the brain's `live.state` is about, when one is stopped
+/// and the next started at once. The brain answers in order: each start gets
+/// "on" or an error, each stop a plain "off".
+#[derive(Default)]
+pub struct LiveStarts(u32);
+
+impl LiveStarts {
+    pub fn asked(&mut self) {
+        self.0 += 1;
+    }
+
+    /// Whether this news is about the last session asked for.
+    pub fn news(&mut self, state: &LiveState) -> bool {
+        let of_a_start = state.on || state.error.as_deref().is_some_and(|e| e != "live session closed");
+        if of_a_start {
+            self.0 = self.0.saturating_sub(1);
+        }
+        self.0 == 0
+    }
+}
+
+pub const STILL_TALKING: &str = "Still taking what you just said: start Live again in a moment.";
 
 /// Window -> worker thread.
 #[derive(Debug)]
@@ -587,7 +610,8 @@ pub fn disclosure(provider: &str) -> String {
 pub fn describe(event: &BrainEvent) -> Option<ToUi> {
     match event {
         BrainEvent::Label(l) => Some(ToUi::Status(l.label.clone())),
-        BrainEvent::Say(s) => Some(ToUi::Say(s.text.clone())),
+        // Only Freefall's own questions have a French version.
+        BrainEvent::Say(s) => Some(ToUi::Say(tr(&s.text).into())),
         BrainEvent::Error(e) => Some(ToUi::Line(format!("Error: {}", e.message))),
         BrainEvent::TaskUpdated(t) => match t.state.as_str() {
             "done" => Some(ToUi::Line(format!("Done: {}", t.title))),
@@ -1320,5 +1344,35 @@ mod tests {
             serde_json::json!({"cost_usd": 0.5, "error": "insufficient_quota"}),
         );
         assert!(matches!(cost, Some(ToUi::Live(Live::Cost(_, Some(e)))) if e == "insufficient_quota"));
+    }
+
+    /// I3: what the old session still says never ends the new one.
+    #[test]
+    fn a_live_restarted_at_once_ignores_the_old_one() {
+        let state = |on: bool, error: Option<&str>| LiveState {
+            on,
+            provider: None,
+            fps: None,
+            audio_rate: None,
+            error: error.map(Into::into),
+        };
+        let follow = |starts: u32, news: &[(bool, Option<&str>)]| {
+            let mut s = LiveStarts::default();
+            (0..starts).for_each(|_| s.asked());
+            news.iter().map(|(on, e)| s.news(&state(*on, *e))).collect::<Vec<_>>()
+        };
+        // Stopped while it connects, then started again.
+        assert_eq!(
+            follow(2, &[(true, None), (false, None), (true, None)]),
+            [false, false, true]
+        );
+        // The first never came up; the second does.
+        assert_eq!(follow(2, &[(false, Some("no key")), (true, None)]), [false, true]);
+        // Stopped once on, then started again.
+        assert_eq!(
+            follow(1, &[(false, None), (true, None), (false, None)]),
+            [false, true, true]
+        );
+        assert_eq!(follow(1, &[(false, Some("no key"))]), [true]);
     }
 }

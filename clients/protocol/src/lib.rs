@@ -464,6 +464,7 @@ pub enum BrainEvent {
     TaskUpdated(TaskUpdated),
     LiveState(brain::LiveState),
     LiveTranscript(brain::LiveTranscript),
+    LiveActivity(brain::LiveActivity),
     LiveUsage(brain::LiveUsage),
     Other(String),
 }
@@ -495,6 +496,7 @@ impl BrainEvent {
             ev::TASK_UPDATED => BrainEvent::TaskUpdated(data(&env)?),
             ev::LIVE_STATE => BrainEvent::LiveState(data(&env)?),
             ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
+            ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
             ev::LIVE_USAGE => BrainEvent::LiveUsage(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),

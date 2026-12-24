@@ -871,6 +871,10 @@ class Session:
                     self.resolve(d["confirm_id"], d["approved"] is True)
             case "computer.input.nack":
                 if d.get("scope") == "user-input" and self.steerable():
+                    if self.live is not None:
+                        self.live.held_job = False  # held by their hand now: a noise does not resume it
+                    if self.paused:  # the client waits for one label for each hold it asks for
+                        await self.emit("computer.label.updated", label="On hold")
                     await self.pause()
                     return
                 if d.get("scope") == "escape":
@@ -1341,6 +1345,8 @@ class Session:
             async with asyncio.timeout(self.cfg.max_seconds) as self.limit:
                 self.planning = b
                 b.wait_resumed = self.wait_resumed
+                if self.live is not None:
+                    await self.live.hold_for_speech()
                 try:
                     await self.fresh(allow_held=True)
                     if routine is None:

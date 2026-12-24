@@ -121,6 +121,8 @@ struct Hold {
     /// Only mouse moves so far: it goes on by itself once the mouse rests.
     moves_only: bool,
     last_input: Instant,
+    /// The brain began it, while the person speaks in Live.
+    by_brain: bool,
 }
 
 /// The mouse rests this long before a task held by its movement goes on.
@@ -148,6 +150,11 @@ fn enters_text(line: &Line) -> bool {
     }
 }
 const TAKEN_BACK: &str = "bad_command: interrupted by the user";
+/// Not "interrupted": the person did not take over, the brain settles what follows.
+const SUSPENDED: &str = "suspended: the person started to speak, or the task is on hold";
+
+/// Characters typed between two looks at the person: about 0.3 s on Windows.
+const TYPE_CHUNK: usize = 20;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -199,6 +206,8 @@ pub struct Client<T: Transport> {
     arbiter: InputArbiter,
     /// Commands not finished yet, the running one first.
     queue: VecDeque<WireCommand>,
+    /// Brain messages read while a line ran, for `pump` to handle in order.
+    early: VecDeque<Incoming>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
     /// The last yes: for which command, where, and whether it types there.
@@ -264,6 +273,7 @@ impl<T: Transport> Client<T> {
             table_serial: 0,
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
+            early: VecDeque::new(),
             wake: None,
             yes: None,
             finished: Vec::new(),
@@ -423,9 +433,12 @@ impl<T: Transport> Client<T> {
     pub fn pause(&mut self, moves_only: bool) -> Result<(), String> {
         match self.hold.as_mut() {
             Some(h) => {
-                h.moves_only &= moves_only;
                 h.last_input = Instant::now();
-                if !std::mem::take(&mut h.resuming) {
+                if h.by_brain && moves_only && !h.resuming {
+                    return Ok(()); // nothing runs, and what they say decides
+                }
+                h.moves_only &= moves_only;
+                if !(std::mem::take(&mut h.resuming) | std::mem::take(&mut h.by_brain)) {
                     return Ok(());
                 }
                 h.unconfirmed += 1; // the labels of the last hold and resume may still come
@@ -436,6 +449,7 @@ impl<T: Transport> Client<T> {
                     resuming: false,
                     moves_only,
                     last_input: Instant::now(),
+                    by_brain: false,
                 });
             }
         }
@@ -582,7 +596,11 @@ impl<T: Transport> Client<T> {
     pub fn pump(&mut self, timeout: Duration) -> Result<Option<BrainEvent>, String> {
         let left = |t: Instant| t.saturating_duration_since(Instant::now());
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
-        let text = match self.t.recv(timeout)? {
+        let next = match self.early.pop_front() {
+            Some(m) => Some(m),
+            None => self.t.recv(timeout)?,
+        };
+        let text = match next {
             // Only when nothing has arrived: a stop already sent comes first.
             None => {
                 self.run_queue()?;
@@ -611,6 +629,17 @@ impl<T: Transport> Client<T> {
                 }
                 match (l.label.as_str(), self.hold.as_mut()) {
                     (LABEL_ON_HOLD, Some(h)) => h.unconfirmed = h.unconfirmed.saturating_sub(1),
+                    // The brain holds it: the person speaks in Live.
+                    (LABEL_ON_HOLD, None) if self.cfg.steer => {
+                        self.release_input(); // the brain counts nothing as held from here on
+                        self.hold = Some(Hold {
+                            unconfirmed: 0,
+                            resuming: false,
+                            moves_only: false,
+                            last_input: Instant::now(),
+                            by_brain: true,
+                        });
+                    }
                     ("Thinking", Some(h)) if h.unconfirmed == 0 => self.hold = None,
                     _ => {}
                 }
@@ -679,7 +708,13 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
+            // Also what waits here for the end of a `wait`.
+            BrainEvent::LiveActivity(a) if a.active && a.who == brain::Speaker::User => {
+                self.suspend_queue();
+                self.send_results()?;
+            }
             BrainEvent::TaskUpdated(_)
+            | BrainEvent::LiveActivity(_)
             | BrainEvent::LiveState(_)
             | BrainEvent::LiveTranscript(_)
             | BrainEvent::LiveUsage(_)
@@ -691,12 +726,16 @@ impl<T: Transport> Client<T> {
     /// Run queued commands up to a `wait` that is not over, and send their
     /// results. It never sleeps: frames, queries and stop go on meanwhile.
     fn run_queue(&mut self) -> Result<(), String> {
-        while let Some(c) = self.queue.front().cloned() {
+        while !self.queue.is_empty() {
             // The user moves first: a takeover or Esc twice since the last
             // command NACKs the rest, which then never run.
             if self.poll_user()? != Decision::Ignore {
                 break;
             }
+            if self.spoken_over()? {
+                self.suspend_queue();
+            }
+            let Some(c) = self.queue.front().cloned() else { break };
             if let Ok(Line::Wait { ms }) = lines::parse(&c.line)
                 && !self.stopped
             {
@@ -732,6 +771,80 @@ impl<T: Transport> Client<T> {
             }
         }
         self.send_results()
+    }
+
+    /// Whether the brain said, since the last look, that the person speaks or
+    /// that the task holds or ended. Only looks: `pump` handles it in turn.
+    fn spoken_over(&mut self) -> Result<bool, String> {
+        while let Some(m) = self.t.recv(Duration::ZERO)? {
+            let closed = matches!(m, Incoming::Closed);
+            self.early.push_back(m);
+            if closed {
+                break; // every later read says the same
+            }
+        }
+        Ok(self.early.iter().any(|m| match m {
+            Incoming::Closed => true,
+            Incoming::Binary(_) => false,
+            Incoming::Text(t) => match BrainEvent::parse(t) {
+                Ok(BrainEvent::LiveActivity(a)) => a.active && a.who == brain::Speaker::User,
+                Ok(BrainEvent::Label(l)) => matches!(l.label.as_str(), "Paused" | "Listening" | LABEL_ON_HOLD),
+                _ => false,
+            },
+        }))
+    }
+
+    /// Answer for every line that did not run, except the ones that let go.
+    fn suspend_queue(&mut self) {
+        let releases = |c: &WireCommand| matches!(lines::parse(&c.line), Ok(Line::Release { .. }));
+        let (kept, dropped): (VecDeque<_>, VecDeque<_>) = self.queue.drain(..).partition(releases);
+        self.queue = kept;
+        self.wake = None;
+        for c in dropped {
+            let error = Some(format!("{SUSPENDED}, so this did not run"));
+            self.finished.push(CommandResult {
+                error,
+                ..self.taken_back(c.cmd_id)
+            });
+        }
+    }
+
+    /// Type one part of a line, a few characters at a time: the person can
+    /// speak, move or change window during a long one, and nothing typed
+    /// after that would be what they want.
+    fn type_part(
+        &mut self,
+        c: &WireCommand,
+        part: &str,
+        mapping: &Mapping,
+        field: &Field,
+        typed: &mut usize,
+        total: usize,
+    ) -> Result<Value, String> {
+        let target = self.binding();
+        let chars: Vec<char> = part.chars().collect();
+        let mut done = Ok(json!({ "via": "noop" }));
+        for (i, chunk) in chars.chunks(TYPE_CHUNK).enumerate() {
+            if i > 0 {
+                let so_far = format!("{typed} of {total} characters were typed");
+                if self.poll_user()? != Decision::Ignore || self.stopped {
+                    return Err(TAKEN_BACK.into()); // already answered for
+                }
+                if self.spoken_over()? {
+                    return Err(format!("{SUSPENDED}; {so_far}"));
+                }
+                let now = self.field(target);
+                if now.window != field.window || (now.secret != Secret::No && now != *field) {
+                    return Err(format!("bad_command: the focus moved while typing; {so_far}"));
+                }
+            }
+            let line = Line::Type {
+                text: chunk.iter().collect(),
+            };
+            done = Ok(self.post(c, &plan::plan(&line, mapping)?, target)?);
+            *typed += chunk.len();
+        }
+        done
     }
 
     /// Tell the brain that a text field has focus, once per command and only
@@ -952,6 +1065,7 @@ impl<T: Transport> Client<T> {
         let mut done = Ok(json!({ "via": "noop" }));
         let mut field = self.field(target);
         let mut looks = 0;
+        let (mut typed, total) = (0, text.chars().count());
         for part in text.split_inclusive(['\t', '\n']) {
             if part != "\t" && part != "\n" {
                 let before = field.clone();
@@ -963,8 +1077,7 @@ impl<T: Transport> Client<T> {
                 self.may_type(&field, target)?;
             }
             looks = if part.ends_with('\t') { 3 } else { 1 };
-            let part = Line::Type { text: part.into() };
-            done = Ok(self.post(c, &plan::plan(&part, &mapping)?, target)?);
+            done = Ok(self.type_part(c, part, &mapping, &field, &mut typed, total)?);
         }
         done
     }

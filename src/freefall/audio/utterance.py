@@ -140,3 +140,22 @@ def is_stop(text: str) -> bool:
     # "stop, stop" / "arrête arrête"
     parts = s.split()
     return len(parts) in (2, 3) and len(set(parts)) == 1 and parts[0] in _STOP_WORDS
+
+
+_WAIT = re.compile(
+    r"(?:(?:attends?|attendez|patiente|patientez|pause|mets en pause|minute|wait|hold on|hang on|pause it|espera|warte)"
+    r"(?:\s+(?:un peu|un moment|un instant|une? (?:petite )?(?:seconde|minute)|deux (?:secondes|minutes)"
+    r"|a (?:second|minute|moment|sec)|one (?:second|moment)|un momento|bitte))?"
+    r"|une? (?:petite )?(?:seconde|minute)|un (?:instant|moment)|(?:one|just a) (?:second|sec|minute|moment))"
+)
+
+
+def is_wait(text: str) -> bool:
+    """The whole utterance only asks to wait ("attends", "hold on a second"):
+    it says to go no further, not yet what should change."""
+    s = _norm(clean_transcript(text))
+    s = _TRAIL.sub("", _LEAD.sub("", s)).strip()
+    parts = s.split()
+    if len(parts) in (2, 3) and len(set(parts)) == 1:
+        s = parts[0]  # "attends, attends"
+    return _WAIT.fullmatch(s) is not None

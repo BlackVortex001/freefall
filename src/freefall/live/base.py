@@ -75,6 +75,8 @@ class LiveEvent:
 
     kind: transcript_in | transcript_out | audio_out | tool_call | tool_cancel |
           interrupted | activity | turn_complete | usage | error | closed
+    call_id: of a tool call; on activity and transcript_in, the utterance they
+          belong to, when the provider names it
     """
 
     kind: str

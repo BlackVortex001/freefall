@@ -438,6 +438,18 @@ const TABLE: &[(&str, &str)] = &[
         "La voix Live demande une clé API OpenAI : le forfait ChatGPT n'a pas la voix. Ajoutez la clé dans Réglages.",
     ),
     (
+        app::STILL_TALKING,
+        "Votre dernière phrase est encore en cours d'envoi : relancez Live dans un instant.",
+    ),
+    (
+        "live session closed",
+        "La voix Live a été coupée : ce qu'elle faisait est arrêté. Vérifiez l'écran, puis relancez Live.",
+    ),
+    (
+        "On hold. What should I change?",
+        "Je suis en pause. Que dois-je modifier ?",
+    ),
+    (
         app::LIVE_DAY_OVER,
         "La voix Live a atteint sa limite du jour. Vous pouvez la changer dans Réglages.",
     ),

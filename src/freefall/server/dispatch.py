@@ -190,6 +190,8 @@ class WireGate(SafetyGate):
             summary=what + (" (held: " + ", ".join(sorted(self.held)) + ")" if self.held else ""),
             countdown_s=60,
         )
+        if approved is True and s.live is not None:
+            s.live.said_yes()
         if not s.paused:
             await s.label("Working")
         return approved is True
@@ -324,6 +326,8 @@ class WireSink(Executor):
                 item["ax_only"] = True
         decided = s.clock.now()
         await s.label("Working")
+        if cmd.verb != "release" and s.live is not None and (why := await s.live.refusal()):
+            return ExecResult(cmd, error=why)
         if self.stopping():
             # A stop or interrupt landed while the label went out: post nothing.
             return ExecResult(cmd, error=STOPPED_BEFORE_SEND)

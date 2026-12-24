@@ -11,7 +11,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::protocol::{BrainEvent, Mode, ev};
+use freefall_client_core::protocol::{BrainEvent, Mode};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::{AudioLine, WsTransport};
@@ -522,6 +522,7 @@ fn worker(
     let mut live: Option<(Instant, f64, Instant)> = None;
     // When the person last stopped (or began) speaking in Live.
     let mut spoke: Option<Instant> = None;
+    let mut starts = app::LiveStarts::default();
     let live_off = |why: Option<String>| ui(ToUi::Live(app::Live::Off(why)));
     let mut pending = None; // taken while looking for more sound
     let mut sound = app::Sound::default();
@@ -530,8 +531,11 @@ fn worker(
         if let Some(took) = turn.take().map(|t| t.elapsed()).filter(|t| t.as_millis() >= 500) {
             journal::note("app", &format!("busy for {} ms", took.as_millis()));
         }
-        if client.is_none() && live.take().is_some() {
-            live_off(None); // it ended with its session
+        if client.is_none() {
+            starts = Default::default(); // their answers went with the session
+            if live.take().is_some() {
+                live_off(None);
+            }
         }
         let msg = match (pending.take(), &client) {
             (Some(m), _) => Some(m),
@@ -643,13 +647,21 @@ fn worker(
                         .map_or(Ok(()), |c| c.capture_once().and_then(|_| c.live_start(app::LIVE_MODEL))),
                 };
                 match started {
-                    Ok(()) => (live, at_work) = (Some((Instant::now(), 0.0, Instant::now() + left)), false),
+                    Ok(()) => {
+                        starts.asked();
+                        (live, at_work) = (Some((Instant::now(), 0.0, Instant::now() + left)), false);
+                    }
                     Err(e) => live_off(Some(e)),
                 }
             }
             Some(ToWorker::Live(None)) => {
+                // The window ended it already, and can have begun the next one:
+                // "Live is off" is no news now, nor when the brain says it.
                 let on = live.take().is_some();
-                live_off(end_live(&mut client, active || !on));
+                *live_line(&line) = None;
+                if let Some(e) = end_live(&mut client, active || !on) {
+                    ui(ToUi::Line(e));
+                }
                 if on && !active {
                     ui(ToUi::Idle); // with what it had handed to the planner
                 }
@@ -685,12 +697,13 @@ fn worker(
                     c.release_input();
                 }
                 active = false;
+                live = None; // the window ended it already: said now, it would end the next one
                 ui(ToUi::Idle);
                 ui(ToUi::Status("Stopped".into()));
             }
             Some(ToWorker::Mode(m)) => {
                 settings.mode = m;
-                client = None;
+                (client, live) = (None, None); // the window ended Live already
                 if std::mem::take(&mut active) {
                     ui(ToUi::Idle); // the task ended with its session
                 }
@@ -698,7 +711,7 @@ fn worker(
             Some(ToWorker::Reconfigure(s)) => {
                 let restart = s.model != settings.model || s.language != settings.language;
                 settings = *s;
-                client = None;
+                (client, live) = (None, None);
                 if std::mem::take(&mut active) {
                     ui(ToUi::Idle);
                 }
@@ -747,6 +760,8 @@ fn worker(
                     journal::note("task", &format!("{}: {}", t.state, t.title));
                 }
                 match &event {
+                    // About a session that the person has already replaced.
+                    BrainEvent::LiveState(l) if !starts.news(l) => continue,
                     // Ended while it connected: the brain had nothing to stop yet.
                     BrainEvent::LiveState(l) if l.on && live.is_none() => {
                         if c.live_stop().is_err() {
@@ -775,13 +790,13 @@ fn worker(
                         at_work = matches!(l.label.as_str(), "Thinking" | "Working");
                         true
                     }
-                    BrainEvent::Other(kind) => kind == ev::LIVE_ACTIVITY, // speech starts or ends
+                    BrainEvent::LiveActivity(_) => true, // speech starts or ends
                     _ => false,
                 };
                 if news && let Some((heard, ..)) = live.as_mut() {
                     *heard = Instant::now();
                 }
-                if matches!(&event, BrainEvent::Other(kind) if kind == ev::LIVE_ACTIVITY) {
+                if matches!(&event, BrainEvent::LiveActivity(_)) {
                     spoke = Some(Instant::now());
                 }
                 if let BrainEvent::TaskUpdated(t) = &event
@@ -1035,8 +1050,10 @@ fn live_clicked(ui: &mut Ui) {
         let _ = ui.worker.send(ToWorker::Live(None));
         return;
     }
-    if ui.talking.is_some() {
-        return;
+    // The recorder, or the tail after the keys, still holds its flag: Live
+    // would hear the end of a sentence that is already on its way.
+    if ui.talking.is_some() || ui.ending.as_ref().is_some_and(|f| Arc::strong_count(f) > 1) {
+        return append_history(ui.main, app::STILL_TALKING);
     }
     if read_key("OPENAI_API_KEY").is_none() {
         return append_history(
