@@ -494,11 +494,23 @@ mod tests {
         };
         assert_eq!(open(&link).unwrap(), "example.com in chrome.exe");
         // Minimized, it comes back.
+        for w in probe::raw_windows().iter().filter(|w| w.visible) {
+            if probe::image_path(w.pid).and_then(|p| winlist::browser(&p)).is_some() {
+                eprintln!("{:?} {w:?}", probe::title(w.hwnd));
+            }
+        }
         let window = probe::hwnd(window_of("chrome.exe").unwrap());
         // SAFETY: a plain call on a window that is there.
         let _ = unsafe { ShowWindowAsync(window, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE) };
-        std::thread::sleep(Duration::from_secs(1));
-        assert!(unsafe { IsIconic(window) }.as_bool());
+        let end = Instant::now() + Duration::from_secs(10);
+        while !unsafe { IsIconic(window) }.as_bool() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        eprintln!(
+            "minimized {:?} before the end",
+            end.checked_duration_since(Instant::now())
+        );
+        assert!(unsafe { IsIconic(window) }.as_bool(), "{window:?} is minimized");
         open(&chrome).unwrap();
         assert!(!unsafe { IsIconic(window) }.as_bool(), "it came back");
         assert_eq!(shown(), before);
