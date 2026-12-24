@@ -992,13 +992,32 @@ fn a_password_field_asks_before_typing() {
         (false, "bob\t".into(), 1)
     );
     // One key at a time, or pasted, is the same text.
-    for line in ["press a", "press shift+a", "press control+v", "hold a"] {
+    for line in [
+        "press a",
+        "press shift+a",
+        "press control+v",
+        "press ctrl+v",
+        "press a+control",
+        "hold a",
+    ] {
         assert_eq!(
             said(false, std::slice::from_ref(&yes), line),
             (false, "".into(), 1),
             "{line}"
         );
     }
+    // Return can move on to a password box as Tab does, and a slow Tab is
+    // waited for.
+    let next = field(Secret::Yes, 2);
+    let here = field(Secret::No, 1);
+    assert_eq!(
+        said(false, &[here.clone(), next.clone()], r#"type "bob\nabc""#),
+        (false, "bob\n".into(), 1)
+    );
+    assert_eq!(
+        said(false, &[here.clone(), here.clone(), here, next], r#"type "bob\tabc""#),
+        (false, "bob\t".into(), 1)
+    );
     // Moving about and leaving is not text.
     for line in ["press tab", "press escape", "press control+a"] {
         let (ok, _, asked) = said(false, std::slice::from_ref(&yes), line);
@@ -1050,6 +1069,7 @@ fn the_brains_question_is_void_once_the_window_changes() {
         ("press return", next.clone(), false),
         ("click 10 20 (button \"Delete\")", next, true),
         ("click 10 20 (button \"Delete\")", field(Secret::No, 2), false),
+        ("press return", field(Secret::Unknown, 1), false),
     ] {
         let (client_end, brain_end) = mem_pair();
         let (backends, h) = fakes::backends(None);
@@ -1063,13 +1083,51 @@ fn the_brains_question_is_void_once_the_window_changes() {
         c.set_confirm_asker(Box::new(|_| Some(true)));
         c.start(Duration::from_secs(1)).unwrap();
         while !brain.idle() {}
-        h.fields.borrow_mut().extend([at.clone(), now]);
+        let lost = now.secret == Secret::Unknown;
+        h.fields.borrow_mut().push_back(at.clone());
+        h.fields.borrow_mut().extend(vec![now; if lost { 3 } else { 1 }]);
         brain.say(
             "confirm.request",
             json!({"confirm_id": "k", "cmd_id": "c1", "summary": summary, "countdown_s": 60}),
         );
         c.pump(T).unwrap();
         assert_eq!(brain.expect("confirm.reply")["approved"], json!(stands), "{summary}");
+    }
+}
+
+/// S2: something may still come to the front between the yes and the command
+/// it was for.
+#[test]
+fn a_yes_is_looked_at_again_when_its_command_comes() {
+    let at = field(Secret::No, 1);
+    for (id, now, runs) in [
+        ("c1", at.clone(), true),
+        ("c1", field(Secret::No, 2), false),
+        ("c2", field(Secret::No, 2), true),
+    ] {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        cfg.confirm = ConfirmPolicy::Ask;
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        c.set_confirm_asker(Box::new(|_| Some(true)));
+        c.start(Duration::from_secs(1)).unwrap();
+        assert!(c.capture_once().unwrap());
+        while !brain.idle() {}
+        h.fields.borrow_mut().extend([at.clone(), at.clone(), now]);
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "k", "cmd_id": "c1", "summary": "press return", "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        assert_eq!(brain.expect("confirm.reply")["approved"], json!(true));
+        let r = command(&mut brain, &mut c, json!([cmd(id, "press return")]));
+        assert_eq!(r[0]["ok"], json!(runs), "{id}: {r:?}");
+        assert_eq!(h.posted.borrow().is_empty(), !runs);
     }
 }
 

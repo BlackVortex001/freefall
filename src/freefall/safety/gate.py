@@ -74,7 +74,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, DECLINES, SAVE_QUESTION, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -2069,7 +2069,9 @@ class SafetyGate:
             if any(risky(n) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
-            if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
+            name = element_name(el)
+            drops = SAVE_QUESTION.search(dialog or "") and DECLINES.match(name)
+            if dialog and (drops or (risky(dialog) and not BACKS_OUT.match(name))):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 

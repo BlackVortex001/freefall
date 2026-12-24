@@ -2456,8 +2456,21 @@ fn place() -> (isize, String) {
 /// The grant this question can give, and where it holds. Drive only:
 /// elsewhere the keys do not go to the window in front.
 fn may_allow(ui: &Ui, summary: &str) -> Option<(app::Grant, (isize, String))> {
-    // SAFETY: a plain read.
-    let front = win::probe::owner_of(unsafe { GetForegroundWindow() }).0;
+    // The program that has the keyboard: a web panel inside Excel is another.
+    let mut thread = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain reads into a valid out pointer.
+    let front = unsafe {
+        let _ = GetGUIThreadInfo(0, &mut thread);
+        if thread.hwndFocus.is_invalid() {
+            GetForegroundWindow()
+        } else {
+            thread.hwndFocus
+        }
+    };
+    let front = win::probe::owner_of(front).0;
     let program = win::probe::image_path(front).unwrap_or_default();
     let grant = app::grant(summary, &program).filter(|_| ui.settings.mode == Mode::Drive)?;
     let at = match grant {

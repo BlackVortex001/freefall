@@ -44,6 +44,13 @@ BACKS_OUT = re.compile(
     r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$",
     re.I,
 )
+# "Save changes?" answered No drops them: that button asks, whatever its name says.
+SAVE_QUESTION = re.compile(
+    r"\b(sav(?:e|ing)|enregistre[rz]?|sauvegarder)\b.*\b(changes?|modifications?|changements?)\b|"
+    r"\bunsaved\b|\bnon enregistrée?s?\b",
+    re.I | re.S,
+)
+DECLINES = re.compile(r"^(&?no|&?non|don['’]?t\b.*|ne pas\b.*)$", re.I)
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)
 IMPERATIVE = re.compile(
     r"\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|"

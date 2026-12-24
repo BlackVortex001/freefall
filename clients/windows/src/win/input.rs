@@ -6,6 +6,7 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
@@ -45,7 +46,12 @@ pub struct WinInput {
     held_layout: keys::HeldLayout<HKL>,
     /// Drive: the time the pointer takes to cross a screen; 0 jumps.
     glide_ms: u64,
+    /// Background: the control `field` looked at last, until the next post.
+    looked_at: Option<isize>,
 }
+
+/// Field reads an app has not answered yet: past a few, no more are started.
+static READS: AtomicUsize = AtomicUsize::new(0);
 
 fn err(what: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |e| format!("input: {what}: {e}")
@@ -114,7 +120,11 @@ fn pause() {
     std::thread::sleep(Duration::from_millis(50));
 }
 
-fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static str, String> {
+fn background(
+    events: &[PlannedEvent],
+    target: TargetBinding,
+    looked_at: Option<isize>,
+) -> Result<&'static str, String> {
     let msgs = background::messages(events)?;
     let typing = events.iter().any(|e| matches!(e, PlannedEvent::Unicode { .. }));
     let mut focus: Option<HWND> = None;
@@ -126,6 +136,10 @@ fn background(events: &[PlannedEvent], target: TargetBinding) -> Result<&'static
             return Ok(h);
         }
         let h = focus_window(target)?;
+        // Text goes only to the control that was looked at.
+        if looked_at.is_some_and(|w| w != h.0 as isize) {
+            return Err("off_target_window".into());
+        }
         let class = probe::class_name(h);
         if typing {
             if !background::reads_text(&class) {
@@ -392,7 +406,7 @@ impl Input for WinInput {
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String> {
         match mode {
-            Mode::Background => background(events, target.ok_or("no_target_app")?),
+            Mode::Background => background(events, target.ok_or("no_target_app")?, self.looked_at.take()),
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
         }
@@ -409,9 +423,11 @@ impl Input for WinInput {
             window: window.unwrap_or(0),
             id: Vec::new(),
         };
-        if unknown.window == 0 {
+        if unknown.window == 0 || READS.load(Ordering::Relaxed) >= 4 {
             return unknown;
         }
+        self.looked_at = window.filter(|_| mode == Mode::Background);
+        READS.fetch_add(1, Ordering::Relaxed);
         let of = (mode == Mode::Background).then_some(unknown.window);
         let (tx, read) = channel();
         // Its own thread, as in `read_focus`: an app that hangs must not
@@ -423,6 +439,7 @@ impl Input for WinInput {
                 // SAFETY: pairs the CoInitializeEx above; no COM object is left.
                 unsafe { CoUninitialize() };
             }
+            READS.fetch_sub(1, Ordering::Relaxed);
         });
         match read.recv_timeout(FIELD_ANSWERS) {
             Ok(Ok((secret, id))) => Field {
@@ -491,7 +508,10 @@ fn secret_and_id(of: Option<isize>) -> windows::core::Result<(bool, Vec<i32>)> {
             None => uia.GetFocusedElement()?,
         };
         let secret = field.CurrentIsPassword()?.as_bool();
-        let array = field.GetRuntimeId()?;
+        // Some controls have no identity: text may still go there, but no yes.
+        let Ok(array) = field.GetRuntimeId() else {
+            return Ok((secret, Vec::new()));
+        };
         let read = || -> windows::core::Result<Vec<i32>> {
             (SafeArrayGetLBound(array, 1)?..=SafeArrayGetUBound(array, 1)?)
                 .map(|i| {

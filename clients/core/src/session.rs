@@ -129,17 +129,20 @@ const REST: Duration = Duration::from_secs(2);
 const FOCUS_SETTLE: Duration = Duration::from_millis(60);
 
 /// Keys that put text in a field: a character, or a paste. Shortcuts, Tab,
-/// arrows, Escape and Return do not.
+/// arrows, Escape and Return do not. A modifier counts only before the
+/// character: after it, the character is already typed.
 fn enters_text(line: &Line) -> bool {
-    let has = |keys: &[String], k: &str| keys.iter().any(|x| x == k);
+    let character = |k: &String| k == "space" || k.chars().count() == 1;
     match line {
-        Line::Hold { key } => key == "space" || key.chars().count() == 1,
+        Line::Hold { key } => character(key) || key == "insert",
         Line::Press { keys } => {
-            let chord = ["cmd", "control", "option"].iter().any(|k| has(keys, k));
-            let altgr = has(keys, "control") && has(keys, "option");
-            let paste = (has(keys, "v") && chord) || (has(keys, "insert") && has(keys, "shift"));
-            let character = has(keys, "space") || keys.iter().any(|k| k.chars().count() == 1);
-            paste || (character && (!chord || altgr))
+            let paste = keys.iter().any(|k| k == "v" || k == "insert");
+            let first = keys.iter().position(character);
+            // Alt (AltGr, Option) with a character can type one: not in this list.
+            let is = |k: &String, names: &[&str]| names.contains(&k.strip_prefix("right").unwrap_or(k));
+            let shortcut = |k: &String| is(k, &["cmd", "win", "control", "ctrl"]);
+            let alt = keys.iter().any(|k| is(k, &["option", "alt"]));
+            paste || first.is_some_and(|i| alt || !keys[..i].iter().any(shortcut))
         }
         _ => false,
     }
@@ -198,6 +201,8 @@ pub struct Client<T: Transport> {
     queue: VecDeque<WireCommand>,
     /// When the `wait` at the front of the queue is over.
     wake: Option<Instant>,
+    /// The last yes: for which command, where, and whether it types there.
+    yes: Option<(String, Field, bool)>,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -260,6 +265,7 @@ impl<T: Transport> Client<T> {
             arbiter: InputArbiter::new(),
             queue: VecDeque::new(),
             wake: None,
+            yes: None,
             finished: Vec::new(),
             stopped: false,
             takeover: None,
@@ -621,7 +627,8 @@ impl<T: Transport> Client<T> {
                 // person moves it meanwhile: no command runs here.
                 let target = self.binding();
                 let looks = self.cfg.confirm == ConfirmPolicy::Ask && !self.cfg.mode.posts_nothing();
-                let asked_at = looks.then(|| self.b.input.field(self.cfg.mode, target));
+                let keys = ["type ", "press ", "hold "].iter().any(|k| r.summary.starts_with(k));
+                let asked_at = looks.then(|| self.field(target));
                 let mut approved = !self.stopped
                     && self.hold.is_none()
                     && match self.cfg.confirm {
@@ -634,12 +641,11 @@ impl<T: Transport> Client<T> {
                     approved = false;
                 }
                 if approved && let Some(at) = asked_at {
-                    let now = self.b.input.field(self.cfg.mode, target);
-                    let keys = ["type ", "press ", "hold "].iter().any(|k| r.summary.starts_with(k));
-                    if now.window != at.window || (keys && now.id != at.id) {
+                    if self.moved(&at, keys, target) {
                         self.log.push("the focus moved while the person was asked".into());
                         approved = false;
                     }
+                    self.yes = r.cmd_id.clone().map(|id| (id, at, keys));
                 }
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
@@ -798,10 +804,17 @@ impl<T: Transport> Client<T> {
         field
     }
 
-    /// Whether text may go where it would land now. A password field asks, and
-    /// that yes is for that field only: looked at again right before.
-    fn may_type(&mut self, target: Option<TargetBinding>) -> Result<(), String> {
-        let field = self.field(target);
+    /// Whether a yes given at `at` no longer holds: another window, or for
+    /// keys another field, or one nobody can tell is the same.
+    fn moved(&mut self, at: &Field, keys: bool, target: Option<TargetBinding>) -> bool {
+        let now = self.field(target);
+        let unsure = now != Field::default() && (now.secret == Secret::Unknown || now.id.is_empty());
+        now.window != at.window || (keys && (unsure || now != *at))
+    }
+
+    /// Whether text may go to `field`, which has focus now. A password field
+    /// asks, and that yes is for that field only: looked at again right before.
+    fn may_type(&mut self, field: &Field, target: Option<TargetBinding>) -> Result<(), String> {
         match field.secret {
             Secret::No => return Ok(()),
             Secret::Unknown => {
@@ -816,7 +829,7 @@ impl<T: Transport> Client<T> {
         if !self.agreed("type-password", "Type in a password field".into())? {
             return Err("bad_command: the person did not agree to type in a password field".into());
         }
-        if self.field(target) != field {
+        if self.moved(field, true, target) {
             return Err("bad_command: the focus moved while the person was asked, so nothing was typed".into());
         }
         Ok(())
@@ -890,6 +903,13 @@ impl<T: Transport> Client<T> {
         }
         let target = self.binding();
         safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        // Something may have come to the front since the yes for this command.
+        if let Some((id, at, keys)) = self.yes.take()
+            && id == c.cmd_id
+            && self.moved(&at, keys, target)
+        {
+            return Err("bad_command: the focus moved after the person agreed, so nothing was done".into());
+        }
         if line.is_element() {
             return self.run_element(c, &line);
         }
@@ -921,20 +941,28 @@ impl<T: Transport> Client<T> {
         }
         let Line::Type { text } = &line else {
             if enters_text(&line) {
-                self.may_type(target)?;
+                let field = self.field(target);
+                self.may_type(&field, target)?;
             }
             return self.post(c, &events, target);
         };
-        // A typed Tab can move into a password field: each part is looked at
-        // once the one before it has moved the focus.
+        // A typed Tab or Return can move into a password field: each part is
+        // looked at once the one before it has moved the focus, and a slow
+        // Tab gets a little longer.
         let mut done = Ok(json!({ "via": "noop" }));
-        for (i, part) in text.split_inclusive('\t').enumerate() {
-            if i > 0 {
-                std::thread::sleep(FOCUS_SETTLE);
+        let mut field = self.field(target);
+        let mut looks = 0;
+        for part in text.split_inclusive(['\t', '\n']) {
+            if part != "\t" && part != "\n" {
+                let before = field.clone();
+                while looks > 0 && field == before && before != Field::default() {
+                    std::thread::sleep(FOCUS_SETTLE);
+                    field = self.field(target);
+                    looks -= 1;
+                }
+                self.may_type(&field, target)?;
             }
-            if part != "\t" {
-                self.may_type(target)?;
-            }
+            looks = if part.ends_with('\t') { 3 } else { 1 };
             let part = Line::Type { text: part.into() };
             done = Ok(self.post(c, &plan::plan(&part, &mapping)?, target)?);
         }
