@@ -298,6 +298,11 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Update", "Mettre à jour"),
     ("Downloading…", "Télécharge…"),
+    ("Copy the log", "Copier le journal"),
+    (
+        "The end of the log is copied: paste it (Ctrl+V) to the person who helps you.\n\nIt has your requests, the replies, the times and the errors. It has no sound, no picture and no key. Read it before you share it.\n\nThe whole log is here:\n{}",
+        "La fin du journal est copiée : collez-la (Ctrl+V) à la personne qui vous aide.\n\nIl contient vos demandes, les réponses, les temps et les erreurs. Il ne contient ni son, ni image, ni clé. Relisez-le avant de le partager.\n\nLe journal complet est ici :\n{}",
+    ),
     ("Keys to hold to talk", "Touches pour parler"),
     (
         "Look for updates once a day (asks GitHub)",

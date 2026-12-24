@@ -416,6 +416,10 @@ class LiveAgent:
             t.cancel()
         return cancelled
 
+    def _say(self, line: str) -> None:
+        """One line for the app's log: times and outcomes, never what was said or typed."""
+        print(f"live: {line}", file=sys.stderr, flush=True)
+
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
         try:
@@ -432,7 +436,10 @@ class LiveAgent:
             self.metrics.audio_s += len(pcm) / 2 / 24000
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
+            began = time.monotonic()
             await self.backend.send_audio(pcm, 24000)
+            if (took := time.monotonic() - began) >= 0.5:
+                self._say(f"slow line: the voice waited {took * 1000:.0f} ms")
 
     def frame_gap(self) -> float:
         """Seconds between frames right now (see __init__)."""
@@ -592,6 +599,10 @@ class LiveAgent:
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
+            ago = min(s.clock.now() - self.last_voice_t, 99)
+            self._say(
+                "the model hears speech" if ev.active else f"end of speech, {ago:.1f} s after the last loud sound"
+            )
             if ev.active:
                 self.user_text = ""
                 if self.duplex:
@@ -603,6 +614,7 @@ class LiveAgent:
             self.agent_text = ""
             self.playing_until = NOT_PLAYING
             self.metrics.interrupts += 1
+            self._say("the reply was cut: speech came during it")
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
             if self.agent_text.strip():
@@ -681,6 +693,7 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
+        self._say(f"{ev.name}: {'ok' if result.get('ok', True) else 'failed'} in {(done - t0) * 1000:.0f} ms")
         await self._reply(ev, result)
         if not result.get("ok", True) and getattr(self.s, "platform", None) == "windows":
             # The model may stay silent about it: the person must not see "nothing".

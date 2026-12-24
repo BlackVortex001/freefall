@@ -11,6 +11,7 @@ use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::brain::Speaker;
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
+use crate::journal;
 use crate::lang::tr;
 use crate::update::Update;
 
@@ -751,6 +752,84 @@ pub fn tone(line: &str) -> Tone {
     }
 }
 
+/// What the log says of news for the window; None: nothing new, or too much.
+pub fn logged(m: &ToUi) -> Option<(&'static str, String)> {
+    let app = |s: String| Some(("app", s));
+    match m {
+        ToUi::Status(s) => app(format!("status: {s}")),
+        ToUi::Line(s) | ToUi::Note(s) if s.is_empty() => None,
+        ToUi::Line(s) | ToUi::Note(s) => app(s.clone()),
+        ToUi::MicOn => Some(("voice", "the microphone records".into())),
+        ToUi::Halted(why) => app(format!("halted: {why}")),
+        ToUi::Say(s) => app(format!("says: {s}")),
+        ToUi::Confirm { summary, seconds, .. } => app(format!("asks ({seconds:.0} s): {}", journal::untyped(summary))),
+        ToUi::Held(h) => app(format!("on hold: {h:?}")),
+        ToUi::Idle => app("idle".into()),
+        ToUi::Point(..) | ToUi::Ink(_) | ToUi::Finished(_) => None, // the steps are logged where they run
+        ToUi::Live(Live::On) => app("Live is on".into()),
+        ToUi::Live(Live::Off(why)) => app(format!("Live is off: {}", why.as_deref().unwrap_or("asked"))),
+        ToUi::Live(Live::Text { done: false, .. }) => None,
+        ToUi::Live(Live::Text { mine, text, .. }) => {
+            Some(("voice", format!("{}: {text}", if *mine { "heard" } else { "answers" })))
+        }
+        ToUi::Live(Live::Cost(_, refused)) => refused.as_ref().and_then(|r| app(format!("Live: OpenAI said {r}"))),
+        ToUi::Update(Err(e)) => app(format!("update: {e}")),
+        ToUi::Update(Ok(u)) => app(format!("update: {:?}", u.as_ref().map(|u| &u.version))),
+        ToUi::Plan(action, r) => app(format!("ChatGPT {action}: {}", r.as_ref().err().map_or("ok", |e| e))),
+    }
+}
+
+/// The same for what the person asks.
+pub fn asked(m: &ToWorker) -> Option<String> {
+    match m {
+        ToWorker::Task(text) => Some(format!("asks: {text}")),
+        ToWorker::Pause => Some("holds the task".into()),
+        ToWorker::Resume => Some("goes on".into()),
+        ToWorker::Stop => Some("stops".into()),
+        ToWorker::Mode(m) => Some(format!("mode {m:?}")),
+        ToWorker::Live(left) => Some(if left.is_some() { "starts Live" } else { "ends Live" }.into()),
+        ToWorker::AudioEnd(_) => Some("let go of the talk keys".into()),
+        ToWorker::Reconfigure(_) => Some("changed the settings".into()),
+        ToWorker::Quit => Some("quits".into()),
+        ToWorker::Audio(_) | ToWorker::LiveAudio(..) | ToWorker::Target(_) => None,
+    }
+}
+
+/// The microphone in the log: how long its sound waited to leave, and how
+/// loud it is, so that a delay or a deaf microphone can be told apart.
+#[derive(Default)]
+pub struct Sound {
+    bytes: usize,
+    loudest: u32,
+}
+
+impl Sound {
+    const MS: usize = 48; // bytes of a millisecond
+
+    pub fn sent(&mut self, pcm: &[u8]) -> Vec<String> {
+        let mut lines = Vec::new();
+        let waited = pcm.len() / Self::MS;
+        if waited >= 300 {
+            lines.push(format!("sound waited {waited} ms before it left"));
+        }
+        self.bytes += pcm.len();
+        self.loudest = self.loudest.max(peak(pcm) as u32);
+        if self.bytes >= 10_000 * Self::MS {
+            lines.extend(self.end());
+        }
+        lines
+    }
+
+    /// The recording ended, or ten seconds of it did.
+    pub fn end(&mut self) -> Option<String> {
+        let Sound { bytes, loudest } = std::mem::take(self);
+        (bytes > 0).then(|| {
+            let seconds = bytes as f64 / 48_000.0;
+            format!("microphone: {seconds:.1} s, loudest {:.1} %", loudest as f64 / 327.68)
+        })
+    }
+}
+
 /// `first`, with the microphone sound waiting behind it (`next`), at most a
 /// second at once; and the message that comes after, if one was taken.
 ///
@@ -814,6 +893,24 @@ mod tests {
         let one = before.join().unwrap();
         println!("after 3 s of speech: one piece a turn {one:?} late, merged {all:?} late");
         assert!(all < std::time::Duration::from_millis(300), "{all:?}");
+    }
+
+    #[test]
+    fn the_log_tells_a_late_microphone_from_a_deaf_one() {
+        let mut s = Sound::default();
+        assert!(s.sent(&[0; 4_800]).is_empty(), "100 ms is no delay");
+        assert_eq!(s.sent(&[0; 24_000]), ["sound waited 500 ms before it left"]);
+        assert_eq!(s.end().unwrap(), "microphone: 0.6 s, loudest 0.0 %");
+        assert_eq!(s.end(), None);
+        let lines: Vec<_> = (0..100).flat_map(|_| s.sent(&[0, 64].repeat(2_400))).collect();
+        assert_eq!(lines, ["microphone: 10.0 s, loudest 50.0 %"]);
+        let (reply, _) = std::sync::mpsc::channel();
+        let ask = ToUi::Confirm {
+            summary: "type \"my secret\"".into(),
+            seconds: 9.0,
+            reply,
+        };
+        assert_eq!(logged(&ask).unwrap().1, "asks (9 s): type");
     }
 
     #[test]

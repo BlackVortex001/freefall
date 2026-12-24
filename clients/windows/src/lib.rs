@@ -25,6 +25,7 @@ pub mod background;
 pub mod brain;
 pub mod frame;
 pub mod hooks;
+pub mod journal;
 pub mod keys;
 pub mod lang;
 pub mod pill;

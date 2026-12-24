@@ -666,7 +666,7 @@ def test_late_disconnect_cleanup_does_not_turn_off_replacement():
     asyncio.run(run())
 
 
-def test_a_failed_live_step_is_told_on_windows_without_its_text():
+def test_a_failed_live_step_is_told_on_windows_without_its_text(capsys):
     async def run(platform, status):
         s, _ = local_session()
         s.platform, s.emit = platform, AsyncMock()
@@ -679,6 +679,8 @@ def test_a_failed_live_step_is_told_on_windows_without_its_text():
     assert asyncio.run(run("windows", failed)) == ["Live: act: error: stale_target"]
     assert asyncio.run(run("windows", 'type "my secret" (ok)')) == []
     assert asyncio.run(run("macos", failed)) == []
+    log = capsys.readouterr().err  # the app keeps it in its log
+    assert "live: act: failed in " in log and "live: act: ok in " in log and "secret" not in log
 
 
 def test_live_agent_end_to_end_with_fake_backend():

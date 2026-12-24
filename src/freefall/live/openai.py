@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import sys
 import time
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
@@ -230,6 +231,9 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
             elif kind == "conversation.item.added":
                 if (ev.get("item") or {}).get("id") == f"img_{self._seq:06d}":
+                    took = time.monotonic() - (self.image_until - self.image_wait_s)
+                    if self.image_until and took >= 1.0:
+                        print(f"live: slow line: a picture took {took:.1f} s to arrive", file=sys.stderr, flush=True)
                     self.image_until = 0.0
             elif kind == "input_audio_buffer.speech_started":
                 yield LiveEvent("activity", active=True)

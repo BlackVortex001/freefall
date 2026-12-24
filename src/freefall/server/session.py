@@ -680,7 +680,11 @@ class Session:
                     self.telemetry.event("stt_early", wait_ms=round(early.stats.wait_ms, 1))
             if text is None:
                 # Silence is never transcribed (nor sent to a cloud speech service).
+                began = time.monotonic()
                 text = await self.transcribe(pcm) if heard_speech(pcm, 24000) else ""
+                log(f"push to talk: {len(pcm) / 48000:.1f} s of sound transcribed in {time.monotonic() - began:.1f} s")
+            elif transcript is None:
+                log(f"push to talk: {len(pcm) / 48000:.1f} s of sound, transcribed while it was spoken")
             # Speech-to-text writes noise as tags ("[BLANK_AUDIO]", "(coughing)"):
             # those are not a request, so nothing is planned for them.
             text = clean_transcript(text)

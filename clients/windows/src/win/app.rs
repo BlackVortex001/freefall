@@ -15,7 +15,9 @@ use freefall_client_core::protocol::{BrainEvent, Mode, ev};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
 use freefall_client_core::transport::WsTransport;
-use windows::Win32::Foundation::{COLORREF, CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateBitmap, CreateDIBSection, CreatePen, CreateRoundRectRgn,
@@ -34,7 +36,10 @@ use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -55,6 +60,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::app::{self, Settings, TargetChoice, ToUi, ToWorker};
 use crate::brain;
+use crate::journal;
 use crate::lang::{self, tr};
 use crate::pill::{Phase, Pill};
 use crate::saved;
@@ -99,6 +105,7 @@ const ID_TALK_KEYS: i32 = 137;
 const ID_UPDATE_CHECK: i32 = 138;
 const ID_TASKS: i32 = 139;
 const ID_UPDATE: i32 = 140;
+const ID_LOG: i32 = 141;
 /// The mode buttons, in the order of MODES.
 const ID_MODES: i32 = 120;
 const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
@@ -465,6 +472,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         let show = ui.clone();
         c.set_command_observer(Box::new(move |cmd, at, mapping| {
             pill_through(pill, true);
+            journal::note("step", &format!("{} {}", cmd.cmd_id, journal::untyped(&cmd.line)));
             match mapping.and_then(|m| app::ink(&cmd.line, &m)) {
                 Some(ink) => show(ToUi::Ink(ink)),
                 // Without the text it types: that can be private.
@@ -493,7 +501,12 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     let mut spoke: Option<Instant> = None;
     let live_off = |why: Option<String>| ui(ToUi::Live(app::Live::Off(why)));
     let mut pending = None; // taken while looking for more sound
+    let mut sound = app::Sound::default();
+    let mut turn: Option<Instant> = None;
     loop {
+        if let Some(took) = turn.take().map(|t| t.elapsed()).filter(|t| t.as_millis() >= 500) {
+            journal::note("app", &format!("busy for {} ms", took.as_millis()));
+        }
         if client.is_none() && live.take().is_some() {
             live_off(None); // it ended with its session
         }
@@ -510,6 +523,21 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             pending = next;
             m
         });
+        turn = Some(Instant::now());
+        match &msg {
+            Some(ToWorker::Audio(pcm)) => sound.sent(pcm).iter().for_each(|l| journal::note("voice", l)),
+            // Not what a closed microphone left behind.
+            Some(ToWorker::LiveAudio(pcm, ended)) if !ended.load(Ordering::Relaxed) => {
+                sound.sent(pcm).iter().for_each(|l| journal::note("voice", l))
+            }
+            Some(ToWorker::AudioEnd(_) | ToWorker::Live(None)) => {
+                sound.end().iter().for_each(|l| journal::note("voice", l))
+            }
+            _ => {}
+        }
+        if let Some(what) = msg.as_ref().and_then(app::asked) {
+            journal::note("person", &what);
+        }
         // (Re)connect when there is no session or it works in another app.
         let start = |client: &mut Option<Client<WsTransport>>,
                      brain: &mut Option<brain::Ensured>,
@@ -681,6 +709,15 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             .and_then(|_| c.resume_when_still())
             .and_then(|_| c.pump(wait));
         pill_through(pill, false);
+        for line in c.log.drain(..) {
+            // The question quotes what would be typed; an error names an app.
+            let question = line.starts_with("confirm ");
+            journal::note("app", if question { journal::untyped(&line) } else { &line });
+        }
+        for r in c.results.drain(..) {
+            let how = r.error.as_deref().unwrap_or("done");
+            journal::note("step", &format!("{} {how}", r.cmd_id));
+        }
         if c.stopped() {
             ui(ToUi::Held(None));
             ui(ToUi::Halted("Stopped: Esc pressed twice".into()));
@@ -694,6 +731,9 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                     && matches!(l.label.as_str(), "Thinking" | "Working")
                 {
                     planning = true;
+                }
+                if let BrainEvent::TaskUpdated(t) = &event {
+                    journal::note("task", &format!("{}: {}", t.state, t.title));
                 }
                 match &event {
                     // Ended while it connected: the brain had nothing to stop yet.
@@ -784,12 +824,19 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             live_off(Some(why));
         }
         if (active || live.is_some()) && last_frame.elapsed() >= FRAME_GAP {
+            let began = Instant::now();
             if let Some(c) = client.as_mut()
                 && let Err(e) = c.capture_once()
             {
                 ui(ToUi::Line(e));
             }
             last_frame = Instant::now();
+            if (last_frame - began).as_millis() >= 250 {
+                journal::note(
+                    "app",
+                    &format!("a picture took {} ms", (last_frame - began).as_millis()),
+                );
+            }
         }
     }
     drop(brain);
@@ -1716,7 +1763,8 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
         ID_UPDATE_CHECK,
     ));
     page.push(label("", [26, 457, 348, 18], ID_VOICE));
-    page.push(label("Your instructions, for every task", [26, 482, 348, 18], 0));
+    page.push(label("Your instructions, for every task", [26, 482, 240, 18], 0));
+    page.push(button("Copy the log", BS_OWNERDRAW, [270, 474, 104, 24], ID_LOG));
     let instructions = control(
         h,
         w!("EDIT"),
@@ -2121,6 +2169,48 @@ fn save_from_window(ui: &mut Ui) {
     show_page(ui, false);
 }
 
+/// The Copy the log button: its last lines, ready to paste.
+fn log_clicked(ui: &mut Ui) {
+    let copied = journal::tail(400)
+        .ok_or_else(|| "there is no log".to_string())
+        .and_then(|(path, text)| copy(ui.main, &text).map(|_| path));
+    match copied {
+        Ok(path) => message_box(
+            ui.main,
+            &format!(
+                "The end of the log is copied: paste it (Ctrl+V) to the person who helps you.\n\nIt has your requests, the replies, the times and the errors. It has no sound, no picture and no key. Read it before you share it.\n\nThe whole log is here:\n{}",
+                path.display()
+            ),
+            MB_OK | MB_ICONINFORMATION,
+        ),
+        Err(e) => message_box(ui.main, &format!("Error: the log: {e}"), MB_OK | MB_ICONWARNING),
+    };
+}
+
+/// Put `text` on the clipboard.
+fn copy(owner: HWND, text: &str) -> Result<(), String> {
+    let text = wide(text);
+    let e = |e: windows::core::Error| e.message();
+    // SAFETY: the block holds the whole text; Windows owns it once it is set.
+    unsafe {
+        OpenClipboard(Some(owner)).map_err(e)?;
+        let set = || {
+            EmptyClipboard()?;
+            let block = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2)?;
+            let to = GlobalLock(block) as *mut u16;
+            if to.is_null() {
+                return Err(windows::core::Error::from_thread());
+            }
+            std::ptr::copy_nonoverlapping(text.as_ptr(), to, text.len());
+            let _ = GlobalUnlock(block);
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(block.0)))
+        };
+        let done = set().map(|_| ()).map_err(e);
+        let _ = CloseClipboard();
+        done
+    }
+}
+
 fn message_box(owner: HWND, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     // SAFETY: plain strings, our own window as owner.
     unsafe { MessageBoxW(Some(owner), &wide(&tr(text)), w!("Freefall"), style | MB_SETFOREGROUND) }
@@ -2184,6 +2274,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
         ID_PLAN => plan_clicked(ui),
         ID_TASKS => tasks_clicked(ui),
         ID_UPDATE => update_clicked(ui),
+        ID_LOG => log_clicked(ui),
         ID_BACK => show_page(ui, false),
         ID_MODEL if code == CBN_EDITCHANGE => show_key_state(ui, get_text(ui.main, ID_MODEL).trim()),
         ID_MODEL if code == CBN_SELCHANGE => {
@@ -3592,6 +3683,25 @@ fn run_inner() -> Result<(), String> {
     }
     win::init()?;
     let settings = load_settings();
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        journal::start(&PathBuf::from(dir).join("Freefall").join("logs"));
+    }
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |why| {
+        journal::note("app", &format!("crashed: {why}"));
+        usual(why);
+    }));
+    journal::note(
+        "app",
+        &format!(
+            "Freefall {} started: {}, {:?}, private \"{}\", language \"{}\"",
+            crate::BUILD,
+            settings.model,
+            settings.mode,
+            settings.private,
+            settings.language
+        ),
+    );
     let Windows {
         main,
         pill,
@@ -3628,6 +3738,9 @@ fn run_inner() -> Result<(), String> {
     let (to_ui, ui_rx) = mpsc::channel::<ToUi>();
     let (main_raw, pill_raw) = (main.0 as isize, pill.0 as isize);
     let post = move |m: ToUi| {
+        if let Some((who, what)) = app::logged(&m) {
+            journal::note(who, &what);
+        }
         if to_ui.send(m).is_ok() {
             // SAFETY: posting to our own window (any thread may post).
             unsafe {
@@ -3737,6 +3850,7 @@ fn run_inner() -> Result<(), String> {
     let _ = unsafe { DestroyWindow(pill) };
     // Quit was sent on WM_DESTROY: wait for the worker to stop the brain it started.
     let _ = worker_thread.join();
+    journal::note("app", "closed");
     if let Some(Err(e)) = install.map(|u| win::update::install(&u)) {
         message_box(HWND::default(), &format!("Error: Update: {e}"), MB_ICONERROR);
     }
