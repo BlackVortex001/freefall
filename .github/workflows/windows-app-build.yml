@@ -83,10 +83,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   # The real capture, UI Automation and hooks on a desktop, as ci.yml does.
+  # The MSI waits for it.
   e2e:
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[shots]')
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[build]') || contains(github.event.head_commit.message, '[shots]')
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    outputs:
+      results: ${{ steps.e2e.outputs.results }}
     env:
       FREEFALL_WINDOWS_E2E: "1"
     steps:
@@ -97,6 +100,7 @@ jobs:
         with:
           python-version: "3.13"
       - name: End to end tests, one process each
+        id: e2e
         shell: bash
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
@@ -104,16 +108,16 @@ jobs:
           python -m pip install --quiet -e .
           FREEFALL_PYTHON="$(python -c 'import sys; print(sys.executable)')"
           export FREEFALL_PYTHON
-          e2e() { cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
-          tests=$(e2e --list --format terse | sed -n 's/: test$//p')
-          [ -n "$tests" ] || { echo "no e2e tests listed"; exit 1; }
-          failed=""
-          for t in $tests; do
-            echo "== $t"
-            e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $t"
-          done
-          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
+          python scripts/ci/each_test.py cargo test --locked --manifest-path clients/Cargo.toml \
+            -p freefall-windows --test e2e_windows | tee e2e.log
+          echo "results=$(tail -n1 e2e.log | tr -d '\r')" >> "$GITHUB_OUTPUT"
+      - name: Tests of the shared client and the app
+        shell: bash
+        run: |
+          cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-protocol
+          cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --lib -- --test-threads=1
   msi:
+    needs: e2e  # on the same commit: failed or skipped, there is no MSI
     # One MSI per round: a push builds only when its last commit says [build].
     if: github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[build]') && !contains(github.event.head_commit.message, '[shots]'))
     runs-on: windows-latest
@@ -185,6 +189,9 @@ jobs:
           if (-not $again.WaitForExit(10000)) { throw "two Freefall apps are open" }
           if ($again.ExitCode -ne 0 -or $p.HasExited) { throw "the second start broke something" }
           $p.Kill()
+      - name: Launcher tests on real Windows (open)
+        shell: bash
+        run: cargo test --manifest-path clients/Cargo.toml -p freefall-windows --lib -- win::launch win::update win::input --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: Freefall-windows-app
@@ -193,6 +200,15 @@ jobs:
             clients/target/release/freefall-app.exe
           if-no-files-found: error
           retention-days: 14
-      - name: Launcher tests on real Windows (open)
+      - name: What was built
         shell: bash
-        run: cargo test --manifest-path clients/Cargo.toml -p freefall-windows --lib -- win::launch win::update win::input --nocapture
+        env:
+          RESULTS: ${{ needs.e2e.outputs.results }}
+        run: |
+          {
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "- End to end tests: $RESULTS"
+            echo "- Version: 0.3.$GITHUB_RUN_NUMBER"
+            echo "- SHA-256 and MSI: $(cd clients/windows/packaging/out && sha256sum Freefall-*-x64.msi)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
