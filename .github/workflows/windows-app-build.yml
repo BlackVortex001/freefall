@@ -69,46 +69,13 @@ jobs:
         shell: pwsh
         # The runner is thrown away: only here is the screen's own scale changed.
         run: |
-          Add-Type -AssemblyName System.Drawing
-          Add-Type -TypeDefinition @'
-          using System; using System.Runtime.InteropServices;
-          public static class U {
-            [StructLayout(LayoutKind.Sequential)] public struct R { public int L, T, Rt, B; }
-            [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr c);
-            [DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, int b, IntPtr c, uint d);
-            [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
-            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out R r);
-            [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
-            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
-            [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-          }
-          '@
-          $null = [U]::SetProcessDpiAwarenessContext([IntPtr]-4)
-          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { "resolution: $_" }
-          $p = Start-Process clients/target/debug/freefall-app.exe -PassThru
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          $env:FREEFALL_SHOTS_SCALE = "1"
+          $p = Start-Process clients/target/debug/freefall-app.exe -ArgumentList "--shots-fr", "shots/scaled" -PassThru -RedirectStandardError shots-err.txt
           $null = $p.Handle
-          Start-Sleep 6
-          $p.Refresh()
-          $h = $p.MainWindowHandle
-          if ($h -eq [IntPtr]::Zero) { throw "no window" }
-          function Shot($name) {
-            $r = New-Object U+R
-            $null = [U]::GetWindowRect($h, [ref]$r)
-            $b = New-Object Drawing.Bitmap ($r.Rt - $r.L), ($r.B - $r.T)
-            $g = [Drawing.Graphics]::FromImage($b)
-            $dc = $g.GetHdc(); $null = [U]::PrintWindow($h, $dc, 2); $g.ReleaseHdc($dc)
-            $b.Save("$PWD/shots/$name.png")
-            $c = New-Object U+R
-            $null = [U]::GetWindowRect([U]::GetDlgItem($h, 142), [ref]$c)
-            "$name dpi $([U]::GetDpiForWindow($h)) window $($b.Width)x$($b.Height) button $($c.Rt - $c.L)x$($c.B - $c.T)"
-          }
-          # Steps from the recommended scale; the first is what the runner has.
-          foreach ($step in 0, 1, 2, 0) {
-            $null = [U]::SystemParametersInfo(0x9F, $step, [IntPtr]::Zero, 1)
-            Start-Sleep 3
-            Shot "scale-$step-$([U]::GetDpiForWindow($h))"
-          }
-          $p.Kill()
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "no scaled pictures after 120 s" }
+          Get-Content shots-err.txt
+          if ($p.ExitCode -ne 0) { throw ("freefall-app ended with 0x{0:X8}" -f $p.ExitCode) }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: Freefall-windows-shots

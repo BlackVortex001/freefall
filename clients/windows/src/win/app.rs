@@ -3770,6 +3770,22 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         .fail("Stopped: command failed or denied: click (off_target_window)");
     show_pill(&mut ui);
     shoot("10-pill-stopped", w.pill, 12)?;
+    // On a throwaway computer only: it changes the real screen's scale.
+    if std::env::var_os("FREEFALL_SHOTS_SCALE").is_some() {
+        // SAFETY: the action takes a number: steps above the recommended scale.
+        unsafe { SystemParametersInfoW(SYSTEM_PARAMETERS_INFO_ACTION(0x9F), 2, None, SPIF_UPDATEINIFILE) }
+            .map_err(|e| e.to_string())?;
+        for _ in 0..100 {
+            pump();
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        show_pill(&mut ui);
+        shoot("12-scaled-pill", w.pill, 12)?;
+        toggle_main(w.main);
+        shoot("12-scaled-settings", w.main, 0)?;
+        show_page(&mut ui, false);
+        shoot("12-scaled-home", w.main, 0)?;
+    }
     show_point(&mut ui, Some([400.0, 300.0]), "click 400 300".into());
     UI.with(|u| *u.borrow_mut() = Some(ui)); // its paint reads the label there
     shoot("11-pointer", w.overlay, 0)
