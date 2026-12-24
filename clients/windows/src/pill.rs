@@ -45,6 +45,9 @@ pub struct Pill {
     /// Live voice, from the click that starts it: the last words, dollars,
     /// and whether the microphone is off for now.
     live: Option<(String, f64, bool)>,
+    /// How many times the brain still has to answer that the microphone is
+    /// closed: until then, sound can be on its way.
+    closing: usize,
     /// The question came from a step of Live itself, not from a task.
     asked_live: bool,
     /// Windows is still opening the microphone: words said now are lost.
@@ -55,6 +58,7 @@ impl Pill {
     /// Live voice starts, or ended.
     pub fn set_live(&mut self, on: bool) {
         self.live = on.then(|| (tr("Live: connecting…").into(), 0.0, false));
+        self.closing = 0;
         if matches!(self.phase, Phase::Hidden | Phase::Live | Phase::Done { .. }) {
             self.phase = self.rest();
         }
@@ -69,7 +73,9 @@ impl Pill {
         self.live.as_ref().is_some_and(|l| l.2)
     }
 
-    pub fn mute(&mut self, off: bool) {
+    /// `asked`: the brain was told, and will answer (`Live::Muted`).
+    pub fn mute(&mut self, off: bool, asked: bool) {
+        self.closing += usize::from(off && asked);
         if let Some(l) = self.live.as_mut() {
             l.2 = off;
         }
@@ -185,6 +191,7 @@ impl Pill {
                 Live::On => *words = tr("Live: speak when you want").into(),
                 Live::Text { text, .. } if !text.trim().is_empty() => *words = text.clone(),
                 Live::Cost(now, _) => *usd = *now,
+                Live::Muted(true) => self.closing = self.closing.saturating_sub(1),
                 _ => {}
             }
         }
@@ -256,6 +263,7 @@ impl Pill {
     pub fn text(&self) -> (String, String) {
         let mic = match self.live {
             // The screen is still sent when the microphone is closed.
+            Some((.., true)) if self.closing > 0 => "mic closing · screen shared",
             Some((.., true)) => "mic off · screen shared",
             Some(_) => "mic on · screen shared",
             None => "",
@@ -413,13 +421,20 @@ mod tests {
         p.on(&ToUi::Status("Thinking".into()));
         assert_eq!(p.phase, Phase::Working);
         assert!(p.text().1.contains("mic on"), "never hidden that it listens");
-        p.mute(true);
+        p.mute(true, true);
+        assert!(p.text().1.contains("mic closing"), "sound can still be on its way");
+        p.mute(false, true);
+        p.mute(true, true);
+        p.on(&ToUi::Live(Live::Muted(true)));
+        assert!(p.text().1.contains("mic closing"), "that answered the first time");
+        p.on(&ToUi::Live(Live::Muted(false)));
+        p.on(&ToUi::Live(Live::Muted(true)));
         p.work("", "Working");
         assert!(
             p.muted() && p.text().1.contains("mic off · screen shared"),
             "a new step keeps it muted"
         );
-        p.mute(false);
+        p.mute(false, true);
         p.ask();
         assert_eq!(p.text().1, "mic on · screen shared");
         p.answered();

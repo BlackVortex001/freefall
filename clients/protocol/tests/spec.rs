@@ -195,6 +195,8 @@ fn brain_payloads_round_trip_with_every_field() {
     check::<LiveTranscript>(&s, "LiveTranscript");
     check::<LiveActivity>(&s, "LiveActivity");
     check::<LiveUsage>(&s, "LiveUsage");
+    check::<LiveMute>(&s, "LiveMute");
+    check::<LiveMute>(&s, "LiveMuted");
 }
 
 #[test]

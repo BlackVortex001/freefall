@@ -166,6 +166,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Esc twice stops", "Échap deux fois arrête"),
     ("mic on", "micro ouvert"),
     ("mic off", "micro coupé"),
+    ("mic closing", "coupure du micro"),
     ("screen shared", "écran partagé"),
     ("Live: connecting…", "Live : connexion…"),
     ("Live: speak when you want", "Live : parlez quand vous voulez"),
@@ -665,6 +666,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Open {}", "Ouvrir {}"),
     ("mic on · {}", "micro ouvert · {t}"),
     ("mic off · {}", "micro coupé · {t}"),
+    ("mic closing · {}", "coupure du micro · {t}"),
     ("screen shared · {}", "écran partagé · {t}"),
     ("{} · Esc twice stops", "{t} · Échap deux fois arrête"),
 ];
@@ -752,7 +754,7 @@ mod tests {
             joined.push_str(line);
         }
         // Pieces the code puts together only when it says them.
-        const JOINED_WHEN_SAID: [&str; 8] = [
+        const JOINED_WHEN_SAID: [&str; 9] = [
             ". Could not be checked: ",
             "Live: act: ",
             "microphone: no microphone: ",
@@ -761,6 +763,7 @@ mod tests {
             "Task ended without verification: ",
             "Task stopped: ",
             "mic off · ",
+            "mic closing · ",
         ];
         let mut gone = Vec::new();
         for (en, _) in TABLE {

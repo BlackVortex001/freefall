@@ -406,6 +406,8 @@ class LiveAgent:
         self.repeated_calls = 0
         self.loops: list[asyncio.Task] = []
         self.audio_q: asyncio.Queue[bytes | None] = asyncio.Queue(maxsize=500)
+        self.muted = False
+        self._sending: asyncio.Future | None = None  # the piece of sound at the provider's door
         self.act_lock = asyncio.Lock()
         # Bumped when an act or draw line is denied. A call queued behind the
         # denied one (waiting on act_lock) sees it change and does not run.
@@ -481,10 +483,29 @@ class LiveAgent:
 
     def feed_audio(self, pcm: bytes) -> None:
         """Client mic PCM16 24 kHz. Never blocks the receive loop."""
+        if self.muted:
+            return
         try:
             self.audio_q.put_nowait(pcm)
         except asyncio.QueueFull:
             pass
+
+    async def mute(self, on: bool) -> None:
+        """Close the microphone, or open it again. Nothing recorded before
+        leaves after `live.muted`: the waiting pieces are dropped, also the one
+        that waits for the connection. What the provider has cannot be called
+        back. It then gets a second of silence, so that words cut short still
+        get their answer, but only while the microphone stays closed."""
+        if on != self.muted:
+            self.muted = on
+            while not self.audio_q.empty():
+                self.audio_q.get_nowait()
+            if self._sending is not None:
+                self._sending.cancel()
+                await asyncio.wait([self._sending])
+            if on and self.muted:
+                self.audio_q.put_nowait(bytes(48_000))
+        await self.s.emit("live.muted", on=on)
 
     # ------------------------------------------------------------------- pumps
     async def _audio(self) -> None:
@@ -496,7 +517,15 @@ class LiveAgent:
             if voiced(pcm):
                 self.last_voice_t = self.s.clock.now()
             began = time.monotonic()
-            await self.backend.send_audio(pcm, 24000)
+            # A task of its own: `mute` takes back a piece that still waits.
+            self._sending = asyncio.ensure_future(self.backend.send_audio(pcm, 24000))
+            try:
+                await asyncio.wait([self._sending])
+            finally:
+                self._sending.cancel()  # Live ends; nothing when it is done
+            if self._sending.cancelled():
+                continue
+            self._sending.result()  # raises what went wrong
             if (took := time.monotonic() - began) >= 0.5:
                 self._say(f"slow line: the voice waited {took * 1000:.0f} ms")
 

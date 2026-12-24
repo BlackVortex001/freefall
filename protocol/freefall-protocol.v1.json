@@ -74,11 +74,11 @@
         "type": {"enum": [
           "session.create", "input.text.append", "input.audio.end", "computer.command.results", "computer.input.nack",
           "task.activate", "task.dismiss", "task.finish", "confirm.reply", "client.state", "media.frame.meta",
-          "live.start", "live.stop", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
+          "live.start", "live.stop", "live.mute", "ax.result", "ax.elements", "memory.set", "answer.insert", "draw.event", "routines.set",
           "task.resume", "instructions.set",
           "session.created", "computer.label.updated", "computer.commands", "computer.safety.started",
           "computer.safety.finished", "confirm.request", "ink.draw", "say", "task.updated", "clock.report", "error",
-          "live.state", "live.transcript", "live.activity", "live.usage", "ax.query"
+          "live.state", "live.transcript", "live.activity", "live.usage", "live.muted", "ax.query"
         ]},
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "session": {"type": ["string", "null"], "maxLength": 128},
@@ -99,6 +99,7 @@
         {"if": {"properties": {"type": {"const": "task.resume"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
         {"if": {"properties": {"type": {"const": "instructions.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/InstructionsSet"}}}},
         {"if": {"properties": {"type": {"const": "live.stop"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/Empty"}}}},
+        {"if": {"properties": {"type": {"const": "live.mute"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/LiveMute"}}}},
         {"if": {"properties": {"type": {"const": "ax.result"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXResult"}}}},
         {"if": {"properties": {"type": {"const": "ax.elements"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/AXElements"}}}},
         {"if": {"properties": {"type": {"const": "memory.set"}}}, "then": {"properties": {"data": {"$ref": "#/$defs/MemorySet"}}}},
@@ -119,6 +120,7 @@
         {"if": {"properties": {"type": {"const": "live.transcript"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveTranscript"}}}},
         {"if": {"properties": {"type": {"const": "live.activity"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveActivity"}}}},
         {"if": {"properties": {"type": {"const": "live.usage"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveUsage"}}}},
+        {"if": {"properties": {"type": {"const": "live.muted"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/LiveMuted"}}}},
         {"if": {"properties": {"type": {"const": "ax.query"}}}, "then": {"$ref": "#/$defs/BrainEnvelope", "properties": {"data": {"$ref": "#/$defs/AXQuery"}}}}
       ]
     },
@@ -335,6 +337,13 @@
       },
       "examples": [{}, {"provider": "gemini-live", "speak": true}]
     },
+    "LiveMute": {
+      "x-events": ["live.mute"], "x-direction": "client-to-brain",
+      "description": "Close the microphone of the live session (on) or open it again. The screen stays shared.",
+      "type": "object", "required": ["on"], "additionalProperties": false,
+      "properties": {"on": {"type": "boolean"}},
+      "examples": [{"on": true}]
+    },
     "AXElement": {
       "x-swift": "AXElementInfo", "x-direction": "client-to-brain",
       "description": "One element of the target app. Secure (password) fields and everything under them are never listed.",
@@ -547,6 +556,13 @@
       "type": "object", "required": ["cost_usd"], "additionalProperties": false,
       "properties": {"cost_usd": {"type": "number", "minimum": 0}, "error": {"type": "string"}},
       "examples": [{"cost_usd": 0.0412}, {"cost_usd": 0.0412, "error": "insufficient_quota"}]
+    },
+    "LiveMuted": {
+      "x-events": ["live.muted"], "x-direction": "brain-to-client",
+      "description": "Answers live.mute, one for each. With on, no microphone sound leaves for the provider from here on, not even a piece that was waiting.",
+      "type": "object", "required": ["on"], "additionalProperties": false,
+      "properties": {"on": {"type": "boolean"}},
+      "examples": [{"on": true}]
     },
     "AXQuery": {
       "x-events": ["ax.query"], "x-direction": "brain-to-client", "x-swift": "AXQuery",

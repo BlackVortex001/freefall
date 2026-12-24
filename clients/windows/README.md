@@ -119,7 +119,8 @@ menu-bar popover:
   to the planner are not in it). It answers in writing. It ends with End Live,
   Stop, Esc twice, a change of mode or settings, after 2 minutes of silence,
   once the cost it was told reaches $1, or at the daily limit in Settings
-  (30 minutes by default). Mute closes the microphone; the screen is still
+  (30 minutes by default). Mute closes the microphone ("mic closing" until the
+  brain answers `live.muted`: no sound waits any more); the screen is still
   sent. It answers in the language chosen in Settings. Ending Live also
   ends what it had handed to the planner. Push to talk is off
   meanwhile.

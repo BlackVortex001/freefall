@@ -1100,6 +1100,8 @@ fn live_began(ui: &mut Ui) {
         if let Some(last) = last {
             let _ = last.join();
         }
+        // Open again for the brain, before the first sound. No news when it was.
+        let _ = live_line(&line).clone().map(|l| l.mute(false));
         let mut sound = app::Sound::default();
         let send = |pcm: Vec<u8>| {
             // On its own line of code: the lock is free again before the send.
@@ -1128,16 +1130,21 @@ fn live_began(ui: &mut Ui) {
 /// connects this only decides how it starts.
 fn mute_clicked(ui: &mut Ui) {
     let off = !ui.pill.muted();
-    ui.pill.mute(off);
-    if off {
-        if let Some(stop) = ui.live_mic.take() {
-            stop.store(true, Ordering::Relaxed);
-            // A second of silence, so that words cut short still get their answer.
-            // On a thread: this one never waits for the brain.
-            let line = live_line(&ui.live_line).clone();
-            std::thread::spawn(move || line.map(|l| l.send(&[0; 48_000], &AtomicBool::new(false))));
-        }
-    } else if ui.live_since.is_some() {
+    let recording = if off { ui.live_mic.take() } else { None };
+    // Without a recording nothing was sent: closed at once.
+    ui.pill.mute(off, recording.is_some());
+    if let Some(stop) = recording {
+        stop.store(true, Ordering::SeqCst);
+        // Behind the last sound, in the order of the clicks, and on a thread:
+        // this one never waits for the brain.
+        let (last, line) = (ui.live_recorder.take(), live_line(&ui.live_line).clone());
+        ui.live_recorder = Some(std::thread::spawn(move || {
+            if let Some(last) = last {
+                let _ = last.join();
+            }
+            let _ = line.map(|l| l.mute(true)); // a line that fails went with its session
+        }));
+    } else if !off && ui.live_since.is_some() {
         live_began(ui);
     }
     show_pill(ui);
@@ -3115,6 +3122,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
                 append_said(ui.main, &format!("{}{}", if mine { "> " } else { "" }, text.trim()));
             }
         }
+        ToUi::Live(app::Live::Muted(_)) => {} // the bar says it
         ToUi::Live(app::Live::Cost(_, refused)) => {
             live_count(ui);
             if let Some(code) = refused {
@@ -3807,7 +3815,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     ui.pill.on(&ToUi::Live(app::Live::Cost(0.04, None)));
     show_pill(&mut ui);
     shoot("5c-pill-live", w.pill, 12)?;
-    ui.pill.mute(true);
+    ui.pill.mute(true, false);
     show_pill(&mut ui);
     shoot("5d-pill-live-muted", w.pill, 12)?;
     ui.pill.set_live(false);

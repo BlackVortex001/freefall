@@ -104,6 +104,8 @@ pub enum Live {
     Text { mine: bool, text: String, done: bool },
     /// Dollars so far, and what the provider refused.
     Cost(f64, Option<String>),
+    /// No more sound of the microphone goes to the provider, or it does again.
+    Muted(bool),
 }
 
 /// The Live voice model. It needs an OpenAI key: a ChatGPT plan has no voice.
@@ -661,6 +663,7 @@ pub fn describe(event: &BrainEvent) -> Option<ToUi> {
             done: t.is_final == Some(true),
         })),
         BrainEvent::LiveUsage(u) => Some(ToUi::Live(Live::Cost(u.cost_usd, u.error.clone()))),
+        BrainEvent::LiveMuted(m) => Some(ToUi::Live(Live::Muted(m.on))),
         _ => None,
     }
 }
@@ -865,6 +868,7 @@ pub fn logged(m: &ToUi) -> Option<(&'static str, String)> {
         ToUi::Live(Live::Text { mine, text, .. }) => {
             Some(("voice", format!("{}: {text}", if *mine { "heard" } else { "answers" })))
         }
+        ToUi::Live(Live::Muted(on)) => app(format!("microphone {}", if *on { "off" } else { "on" })),
         ToUi::Live(Live::Cost(_, refused)) => refused.as_ref().and_then(|r| app(format!("Live: OpenAI said {r}"))),
         ToUi::Update(Err(e)) => app(format!("update: {e}")),
         ToUi::Update(Ok(u)) => app(format!("update: {:?}", u.as_ref().map(|u| &u.version))),

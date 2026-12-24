@@ -98,6 +98,7 @@ const LINES: &[&str] = &[
     "live: the words of the last speech never came",
     "live: {w}: {w} in # ms",
     "live: {w}: {w} in # ms, on a picture # ms old",
+    "microphone {w}",
     "microphone: # s, loudest # %",
     "mode {w}",
     "push to talk: # s of sound transcribed in # s",

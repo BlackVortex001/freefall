@@ -30,6 +30,7 @@ pub mod ev {
     pub const FRAME_META: &str = "media.frame.meta";
     pub const LIVE_START: &str = "live.start";
     pub const LIVE_STOP: &str = "live.stop";
+    pub const LIVE_MUTE: &str = "live.mute";
     pub const AX_RESULT: &str = "ax.result";
     pub const AX_ELEMENTS: &str = "ax.elements";
     /// macOS app companion events; this skeleton does not send them yet.
@@ -57,10 +58,11 @@ pub mod ev {
     pub const LIVE_TRANSCRIPT: &str = "live.transcript";
     pub const LIVE_ACTIVITY: &str = "live.activity";
     pub const LIVE_USAGE: &str = "live.usage";
+    pub const LIVE_MUTED: &str = "live.muted";
     pub const AX_QUERY: &str = "ax.query";
 }
 
-pub const CLIENT_TO_BRAIN: [&str; 21] = [
+pub const CLIENT_TO_BRAIN: [&str; 22] = [
     ev::SESSION_CREATE,
     ev::INPUT_TEXT_APPEND,
     ev::INPUT_AUDIO_END,
@@ -74,6 +76,7 @@ pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::FRAME_META,
     ev::LIVE_START,
     ev::LIVE_STOP,
+    ev::LIVE_MUTE,
     ev::AX_RESULT,
     ev::AX_ELEMENTS,
     ev::MEMORY_SET,
@@ -83,7 +86,7 @@ pub const CLIENT_TO_BRAIN: [&str; 21] = [
     ev::ANSWER_INSERT,
     ev::DRAW_EVENT,
 ];
-pub const BRAIN_TO_CLIENT: [&str; 16] = [
+pub const BRAIN_TO_CLIENT: [&str; 17] = [
     ev::SESSION_CREATED,
     ev::LABEL_UPDATED,
     ev::COMMANDS,
@@ -99,6 +102,7 @@ pub const BRAIN_TO_CLIENT: [&str; 16] = [
     ev::LIVE_TRANSCRIPT,
     ev::LIVE_ACTIVITY,
     ev::LIVE_USAGE,
+    ev::LIVE_MUTED,
     ev::AX_QUERY,
 ];
 
@@ -469,6 +473,7 @@ pub enum BrainEvent {
     LiveTranscript(brain::LiveTranscript),
     LiveActivity(brain::LiveActivity),
     LiveUsage(brain::LiveUsage),
+    LiveMuted(brain::LiveMute),
     Other(String),
 }
 
@@ -501,6 +506,7 @@ impl BrainEvent {
             ev::LIVE_TRANSCRIPT => BrainEvent::LiveTranscript(data(&env)?),
             ev::LIVE_ACTIVITY => BrainEvent::LiveActivity(data(&env)?),
             ev::LIVE_USAGE => BrainEvent::LiveUsage(data(&env)?),
+            ev::LIVE_MUTED => BrainEvent::LiveMuted(data(&env)?),
             other if BRAIN_TO_CLIENT.contains(&other) => BrainEvent::Other(other.to_string()),
             other => return Err(format!("unknown event {other}")),
         })

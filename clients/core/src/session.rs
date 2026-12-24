@@ -718,6 +718,7 @@ impl<T: Transport> Client<T> {
             | BrainEvent::LiveState(_)
             | BrainEvent::LiveTranscript(_)
             | BrainEvent::LiveUsage(_)
+            | BrainEvent::LiveMuted(_)
             | BrainEvent::Other(_) => {}
         }
         Ok(())

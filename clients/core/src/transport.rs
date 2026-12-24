@@ -15,7 +15,8 @@ use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
 use crate::media::{self, MediaKind};
-use crate::protocol::SESSION_PATH;
+use crate::protocol::brain::LiveMute;
+use crate::protocol::{SESSION_PATH, encode, ev};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
@@ -247,6 +248,22 @@ impl AudioLine {
         let frame = audio_frame(MediaKind::LiveAudio, self.started, &self.seq, pcm)?;
         let mut ws = WebSocket::from_raw_socket(Cursor::new(Vec::new()), Role::Client, None);
         ws.send(Message::binary(frame)).map_err(|e| e.to_string())?;
+        put(&mut tcp, ws.get_ref().get_ref()).map_err(|e| e.to_string())
+    }
+
+    /// Tell the brain that the microphone is closed (`on`) or open again, behind
+    /// all the sound of this line. `live.muted` answers.
+    pub fn mute(&self, on: bool) -> Result<(), String> {
+        let mut tcp = self.out.lock();
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("the microphone line is closed".into());
+        }
+        let at = self.started.elapsed();
+        // An id apart from the session's own, which count up from 1.
+        let id = 1 << 60 | at.as_nanos() as u64;
+        let text = encode(ev::LIVE_MUTE, None, at.as_secs_f64(), id, &LiveMute { on });
+        let mut ws = WebSocket::from_raw_socket(Cursor::new(Vec::new()), Role::Client, None);
+        ws.send(Message::text(text)).map_err(|e| e.to_string())?;
         put(&mut tcp, ws.get_ref().get_ref()).map_err(|e| e.to_string())
     }
 
@@ -518,6 +535,11 @@ mod tests {
             }
             assert_eq!(sound, (1..=200).collect::<Vec<_>>());
             assert_eq!(pictures, 50);
+            let muted = ws.read().unwrap().into_text().unwrap().to_string();
+            assert!(
+                muted.contains(r#""type":"live.mute""#) && muted.contains(r#"{"on":true}"#),
+                "{muted}"
+            );
         });
         let mut t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
         let line = t.audio_line(Instant::now(), Arc::default());
@@ -535,10 +557,12 @@ mod tests {
             t.send_binary(picture).unwrap();
         }
         mic.join().unwrap();
+        line.mute(true).unwrap();
         brain.join().unwrap();
         let closed = t.audio_line(Instant::now(), Arc::default());
         closed.clone().close();
         assert!(closed.send(&[7, 7], &on).is_err(), "closed for every copy");
+        assert!(closed.mute(false).is_err());
         drop(t);
         assert!(line.send(&[7, 7], &on).is_err(), "the session is gone");
     }

@@ -385,6 +385,7 @@ pub enum ClientEvent {
     FrameMeta(FrameMeta),
     LiveStart(LiveStart),
     LiveStop,
+    LiveMute(LiveMute),
     AxResult(AxResult),
     AxElements(AxElements),
     MemorySet(MemorySet),
@@ -425,6 +426,7 @@ impl ClientEvent {
             ev::FRAME_META => ClientEvent::FrameMeta(d(kind, data)?),
             ev::LIVE_START => ClientEvent::LiveStart(d(kind, data)?),
             ev::LIVE_STOP => d::<Empty>(kind, data).map(|_| ClientEvent::LiveStop)?,
+            ev::LIVE_MUTE => ClientEvent::LiveMute(d(kind, data)?),
             ev::AX_RESULT => ClientEvent::AxResult(d(kind, data)?),
             ev::AX_ELEMENTS => ClientEvent::AxElements(d(kind, data)?),
             ev::MEMORY_SET => ClientEvent::MemorySet(d(kind, data)?),
@@ -454,6 +456,7 @@ impl ClientEvent {
             ClientEvent::FrameMeta(_) => ev::FRAME_META,
             ClientEvent::LiveStart(_) => ev::LIVE_START,
             ClientEvent::LiveStop => ev::LIVE_STOP,
+            ClientEvent::LiveMute(_) => ev::LIVE_MUTE,
             ClientEvent::AxResult(_) => ev::AX_RESULT,
             ClientEvent::AxElements(_) => ev::AX_ELEMENTS,
             ClientEvent::MemorySet(_) => ev::MEMORY_SET,
@@ -605,6 +608,14 @@ pub struct LiveActivity {
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<bool>,
+}
+
+/// `live.mute` closes the microphone of Live voice (`on`) or opens it again;
+/// `live.muted` answers once it is so.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LiveMute {
+    pub on: bool,
 }
 
 /// What the live session has cost so far, and what the provider refused.

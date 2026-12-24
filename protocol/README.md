@@ -65,7 +65,9 @@ on one side and not here fails the tests.
   Without the capability a nack ends the task.
 - While Live is on (`live.state`), a client that streams the microphone always
   shows that it does, and stops recording on `live.state` off. `live.usage` tells
-  what the session has cost so far, and what the provider refused.
+  what the session has cost so far, and what the provider refused. `live.mute`
+  closes the microphone while the screen stays shared: a client says that it is
+  closed once `live.muted` answers, since sound may still wait before that.
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.

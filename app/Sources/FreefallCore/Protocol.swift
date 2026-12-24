@@ -16,6 +16,7 @@ public enum EventType {
     public static let mediaFrameMeta = "media.frame.meta"
     public static let liveStart = "live.start"
     public static let liveStop = "live.stop"
+    public static let liveMute = "live.mute"
     public static let axResult = "ax.result"
     public static let axElements = "ax.elements"
     /// The user's local memory as short planner context ("" = none).
@@ -34,6 +35,7 @@ public enum EventType {
     public static let liveActivity = "live.activity"
     /// What Live has cost so far. Only the Windows app shows it.
     public static let liveUsage = "live.usage"
+    public static let liveMuted = "live.muted"
     public static let axQuery = "ax.query"
     public static let sessionCreated = "session.created"
     public static let labelUpdated = "computer.label.updated"

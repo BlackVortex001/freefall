@@ -948,6 +948,9 @@ class Session:
                     await self.live_start(d.get("provider"), speak=d.get("speak") is True)
             case "live.stop":
                 await self.live_stop()
+            case "live.mute":
+                if self.live is not None:
+                    await self.live.mute(d["on"] is True)
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
