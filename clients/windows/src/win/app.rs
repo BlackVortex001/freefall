@@ -22,9 +22,10 @@ use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateBitmap, CreateDIBSection, CreatePen, CreateRoundRectRgn,
     CreateSolidBrush, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_EDITCONTROL, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, DeleteObject, Ellipse, EndPaint, FillRect, GetDC, GetStockObject, HBRUSH, HDC, InvalidateRect,
-    LineTo, MoveToEx, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, Polygon, Polyline, RDW_ALLCHILDREN, RDW_INVALIDATE, Rectangle,
-    RedrawWindow, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetTextColor, SetWindowRgn,
+    DT_WORDBREAK, DeleteObject, Ellipse, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetStockObject, HBRUSH, HDC,
+    InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, MoveToEx, NULL_BRUSH,
+    PAINTSTRUCT, PS_SOLID, Polygon, Polyline, RDW_ALLCHILDREN, RDW_INVALIDATE, Rectangle, RedrawWindow, ReleaseDC,
+    RoundRect, SelectObject, SetBkColor, SetTextColor, SetWindowRgn,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -44,13 +45,13 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::RichEdit::{
-    CFE_BOLD, CFM_BOLD, CFM_COLOR, CHARFORMATW, EM_EXLIMITTEXT, EM_SETCHARFORMAT, EM_SETZOOM, SCF_SELECTION,
+    CFE_BOLD, CFM_BOLD, CFM_COLOR, CHARFORMATW, EM_EXLIMITTEXT, EM_SETCHARFORMAT, SCF_SELECTION,
 };
 use windows::Win32::UI::Controls::{
     BPBF_COMPATIBLEBITMAP, BeginBufferedPaint, DRAWITEMSTRUCT, EM_LIMITTEXT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL,
     EndBufferedPaint,
 };
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, UnregisterHotKey,
     VK_CONTROL,
@@ -200,6 +201,7 @@ struct PillParts {
     /// The box behind the correction field (empty: none).
     field: RECT,
     tick: u32,
+    dpi: u32,
 }
 
 thread_local! {
@@ -1581,32 +1583,44 @@ fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_ST
     let font = font(Font::Body, dpi);
     // SAFETY: a control of ours; the font is never deleted.
     unsafe { SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1))) };
-    PLACES.with(|p| p.borrow_mut().push((h, r, dpi)));
+    PLACES.with(|p| p.borrow_mut().push((h, r)));
     h
 }
 
 thread_local! {
-    /// Each control as it was made: where, at 96 DPI, and the scale then.
-    static PLACES: RefCell<Vec<(HWND, [i32; 4], u32)>> = const { RefCell::new(Vec::new()) };
+    /// Each control, and where it was made, at 96 DPI.
+    static PLACES: RefCell<Vec<(HWND, [i32; 4])>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The scale of the monitor `h` is on. For the pill and the pointer: Windows
+/// can leave `GetDpiForWindow` at the old scale for windows never activated.
+fn screen_dpi(h: HWND) -> u32 {
+    let (mut x, mut y) = (96, 96);
+    // SAFETY: plain queries.
+    let _ = unsafe {
+        GetDpiForMonitor(
+            MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
+            MDT_EFFECTIVE_DPI,
+            &mut x,
+            &mut y,
+        )
+    };
+    x
 }
 
 /// The controls of `parent` at its monitor's scale, after that changed. The
 /// pill's are only given their font: `show_pill` places them.
-fn rescale(parent: HWND) {
-    // SAFETY: a plain query on our own window.
-    let dpi = unsafe { GetDpiForWindow(parent) };
+fn rescale(parent: HWND, dpi: u32) {
     let font = font(Font::Body, dpi);
     let places = PLACES.with(|p| p.borrow().clone());
-    for (h, r, made) in places {
+    for (h, r) in places {
         // SAFETY: controls of our own windows, which live as long as the app; the font is never deleted.
         unsafe {
             if !IsChild(parent, h).as_bool() {
                 continue;
             }
-            if GetDlgCtrlID(h) == ID_HISTORY {
-                // A new font would undo its colours; its zoom keeps them.
-                SendMessageW(h, EM_SETZOOM, Some(WPARAM(dpi as usize)), Some(LPARAM(made as isize)));
-            } else {
+            // It follows the scale by itself; a new font would undo its colours.
+            if GetDlgCtrlID(h) != ID_HISTORY {
                 SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
             }
             if r != [0; 4] {
@@ -2466,6 +2480,33 @@ fn show_confirm(ui: &mut Ui, summary: String, seconds: f64, reply: Sender<Option
     }
 }
 
+/// Back inside its monitor after it grew, unless the person is moving it.
+fn keep_on_screen(h: HWND) {
+    let mut thread = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    let mut screen = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    let mut r = RECT::default();
+    // SAFETY: valid out pointers and our own window.
+    unsafe {
+        let _ = GetGUIThreadInfo(0, &mut thread);
+        if thread.flags.contains(GUI_INMOVESIZE)
+            || !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut screen).as_bool()
+            || GetWindowRect(h, &mut r).is_err()
+        {
+            return;
+        }
+        let area = screen.rcWork;
+        let x = r.left.min(area.right - (r.right - r.left) - 12).max(area.left);
+        let y = r.top.min(area.bottom - (r.bottom - r.top) - 12).max(area.top);
+        let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 fn work_area() -> RECT {
     let mut area = RECT::default();
     // SAFETY: valid out pointer.
@@ -2536,7 +2577,10 @@ fn show_pill(ui: &mut Ui) -> bool {
             Phase::Done { ok: true } if ui.last_task.is_some() => &[(ID_KEEP, 84)],
             _ => &[],
         };
-        let dpi = GetDpiForWindow(h);
+        let dpi = screen_dpi(h);
+        if PILL.with(|p| p.borrow().0.dpi != dpi) {
+            rescale(h, dpi);
+        }
         let px = |v| scale(v, dpi);
         let button_w = |&(id, w): &(i32, i32)| {
             let (dc, mut r) = (GetDC(Some(h)), RECT::default());
@@ -2620,6 +2664,7 @@ fn show_pill(ui: &mut Ui) -> bool {
                 bottom: middle(px(36)) + px(36),
             },
             tick: PILL.with(|p| p.borrow().0.tick),
+            dpi,
         };
         let field = item(h, ID_PILL_FIELD);
         if field_w > 0 {
@@ -2743,7 +2788,7 @@ fn pill_tick(ui: &mut Ui) {
     // SAFETY: our own window: the part left of the text.
     unsafe {
         let mark = RECT {
-            right: scale(48, GetDpiForWindow(ui.pill_window)),
+            right: scale(48, screen_dpi(ui.pill_window)),
             bottom: 4096,
             ..Default::default()
         };
@@ -2822,7 +2867,6 @@ fn pill_mark(dc: HDC, p: &PillParts, r: &RECT, dpi: u32) {
 extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_DPICHANGED => {
-            rescale(h);
             // Later: `show_pill` may be what moved it to the other monitor.
             // SAFETY: a message to our own window.
             let _ = unsafe { PostMessageW(Some(h), WM_DISPLAYCHANGE, WPARAM(0), LPARAM(0)) };
@@ -2848,7 +2892,7 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let mut r = RECT::default();
                 let _ = GetClientRect(h, &mut r);
                 look::fill(dc, &ps.rcPaint, look::DARK);
-                let dpi = GetDpiForWindow(h);
+                let dpi = screen_dpi(h);
                 pill_mark(dc, &p, &r, dpi);
                 if p.field.right > p.field.left {
                     look::card(dc, &p.field, look::CARD, look::CARD, scale(10, dpi));
@@ -2882,7 +2926,7 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             } else {
                 Kind::Primary
             };
-            look::button(d, kind, look::DARK);
+            look::button(d, kind, look::DARK, screen_dpi(h));
             LRESULT(1)
         }
         // A click on the pill leaves the app in front where it is.
@@ -2966,7 +3010,7 @@ fn glide_tick(ui: &mut Ui) {
     ui.pointer = app::glide(ui.pointer, to);
     // SAFETY: our own layered window and timer.
     unsafe {
-        let dpi = GetDpiForWindow(ui.overlay);
+        let dpi = screen_dpi(ui.overlay);
         let _ = SetWindowPos(
             ui.overlay,
             Some(HWND_TOPMOST),
@@ -3195,7 +3239,9 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 let _ = SetWindowPos(h, None, r.left, r.top, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
             }
             fit(h, MAIN_SIZE[0], MAIN_SIZE[1]);
-            rescale(h);
+            // SAFETY: a plain query on our own window.
+            rescale(h, unsafe { GetDpiForWindow(h) });
+            keep_on_screen(h);
             // SAFETY: repaints our own window.
             let _ = unsafe { RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN) };
             LRESULT(0)
@@ -3218,7 +3264,8 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 id if (ID_MODES..ID_MODES + 4).contains(&id) => (Kind::Segment(used), look::TRAY),
                 _ => (Kind::Plain, look::BACK),
             };
-            look::button(d, kind, behind);
+            // SAFETY: a plain query on our own window.
+            look::button(d, kind, behind, unsafe { GetDpiForWindow(h) });
             LRESULT(1)
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN => {
@@ -3285,7 +3332,7 @@ extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         let dc = BeginPaint(h, &mut ps);
         let key = CreateSolidBrush(KEY);
         FillRect(dc, &ps.rcPaint, key);
-        let dpi = GetDpiForWindow(h);
+        let dpi = screen_dpi(h);
         let px = |v| scale(v, dpi);
         let blue = CreateSolidBrush(look::ACCENT);
         let edge = CreatePen(PS_SOLID, px(1), look::CARD);

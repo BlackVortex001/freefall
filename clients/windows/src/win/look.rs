@@ -13,7 +13,7 @@ use windows::Win32::Graphics::Gdi::{
     SetDCBrushColor, SetDCPenColor, SetTextColor, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
+use windows::Win32::UI::HiDpi::SystemParametersInfoForDpi;
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowTextW, NONCLIENTMETRICSW, SPI_GETNONCLIENTMETRICS,
 };
@@ -144,7 +144,7 @@ pub enum Kind {
 
 /// Draws a BS_OWNERDRAW button: its window text on a rounded box. `behind`
 /// is the colour it sits on.
-pub fn button(d: &DRAWITEMSTRUCT, kind: Kind, behind: COLORREF) {
+pub fn button(d: &DRAWITEMSTRUCT, kind: Kind, behind: COLORREF, dpi: u32) {
     let (mut inside, edge, color) = match kind {
         Kind::Primary => (ACCENT, ACCENT, CARD),
         Kind::Danger => (DANGER, DANGER, CARD),
@@ -161,7 +161,6 @@ pub fn button(d: &DRAWITEMSTRUCT, kind: Kind, behind: COLORREF) {
     // SAFETY: our own button, painted in the device context Windows gave for it.
     unsafe {
         let n = GetWindowTextW(d.hwndItem, &mut name).max(0) as usize;
-        let dpi = GetDpiForWindow(d.hwndItem);
         let mut r = d.rcItem;
         fill(d.hDC, &r, behind);
         let round = if matches!(kind, Kind::Dark) || behind == DARK {
