@@ -6,16 +6,19 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
+use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use freefall_client_core::backend::Input;
+use freefall_client_core::backend::{FocusRead, Input};
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
-use freefall_client_core::protocol::Mode;
+use freefall_client_core::protocol::{Mode, Point};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
@@ -29,6 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::{monitor, probe};
 use crate::background::{self, Msg};
 use crate::keys::{self, EXTRA_INFO, Record};
+use crate::uia::role;
 use crate::winlist;
 
 /// Holds what the agent holds down in drive mode, so the modifier guard
@@ -395,6 +399,31 @@ impl Input for WinInput {
         }
     }
 
+    fn read_focus(&mut self) -> Option<FocusRead> {
+        let (tx, read) = channel();
+        // Its own thread: an app that hangs holds only this read up, and the
+        // session starts no other until it is over.
+        std::thread::spawn(move || {
+            // SAFETY: this thread's own COM apartment, released below.
+            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok() {
+                let _ = tx.send(focused_field());
+                // SAFETY: pairs the CoInitializeEx above; no COM object is left.
+                unsafe { CoUninitialize() };
+            }
+        });
+        Some(read)
+    }
+
+    fn pointer(&self) -> Point {
+        let mut p = POINT::default();
+        // SAFETY: fills one POINT; it stays 0,0 when that fails.
+        let _ = unsafe { GetCursorPos(&mut p) };
+        Point {
+            x: f64::from(p.x),
+            y: f64::from(p.y),
+        }
+    }
+
     fn held(&self) -> Vec<String> {
         self.held.names()
     }
@@ -409,6 +438,22 @@ impl Input for WinInput {
 
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::let_go_records)
+    }
+}
+
+/// The role of the text field with keyboard focus. None for anything else (a
+/// button, a list, a web page: a read-only document) and for a password.
+fn focused_field() -> Option<String> {
+    // SAFETY: COM is initialized on this thread; plain property reads.
+    unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let field = uia.GetFocusedElement().ok()?;
+        let role = role(field.CurrentControlType().ok()?.0);
+        if !matches!(role, "field" | "combobox" | "document") || field.CurrentIsPassword().ok()?.as_bool() {
+            return None;
+        }
+        let value: IUIAutomationValuePattern = field.GetCurrentPatternAs(UIA_ValuePatternId).ok()?;
+        (!value.CurrentIsReadOnly().ok()?.as_bool()).then(|| role.to_string())
     }
 }
 

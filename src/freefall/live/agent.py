@@ -79,7 +79,10 @@ def live_prompt(
         "To close an app or window, never use open. When its window is in front "
         "(otherwise click its title bar first, then look at the new screen), send only "
         f"press {'alt+f4' if sys.platform == 'win32' else 'cmd+q'} in its own act; Freefall asks the user to confirm. "
-        "If you do not see the app on screen, say so.",
+        "If you do not see the app on screen, say so. "
+        "If the app then asks whether to save, answer it yourself with the button for what the user said "
+        "(without saving: Don't save); ask the user only if they did not say.",
+        "After a search, read the page title or results in the newest frame before you say it worked.",
         "Music or volume, whatever app plays: press "
         + ("" if sys.platform == "darwin" else "playpause, press nexttrack, press previoustrack, press ")
         + "volumeup, press volumedown (a small step each, several lines for more) or press mute; open or click nothing for that.",
@@ -842,7 +845,9 @@ class LiveAgent:
                                 "the one you tried, open that one now, without asking."
                             )
                         return failed
-        await self._shown(OPEN_SETTLE_S if any(l.split()[:1] == ["open"] for l in batch) else SETTLE_S)
+        # An app that opens, or asks whether to save before it closes, takes longer to show it.
+        slow = any(l.split()[:1] == ["open"] or "alt+f4" in l.lower() for l in batch)
+        await self._shown(OPEN_SETTLE_S if slow else SETTLE_S)
         return {"ok": True, "done": done}
 
     async def _shown(self, settle: float) -> None:

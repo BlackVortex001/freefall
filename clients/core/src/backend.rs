@@ -1,9 +1,11 @@
 //! The OS seams. Each client implements these for its platform; `fakes`
 //! implements them for tests on any OS.
 
+use std::sync::mpsc::Receiver;
+
 use crate::plan::PlannedEvent;
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, Point};
 
 /// One encoded frame.
 #[derive(Debug, Clone)]
@@ -50,6 +52,9 @@ pub trait Accessibility {
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
 }
 
+/// The role of the focused text field, once read; None: not one.
+pub type FocusRead = Receiver<Option<String>>;
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
@@ -61,6 +66,17 @@ pub trait Input {
         mode: Mode,
         target: Option<TargetBinding>,
     ) -> Result<&'static str, String>;
+    /// Start reading the role of what has keyboard focus, away from this
+    /// thread: a hung app must not delay a stop. The answer is None for
+    /// anything but a text field one can write in, and for a password.
+    /// None here: this backend cannot tell.
+    fn read_focus(&mut self) -> Option<FocusRead> {
+        None
+    }
+    /// Where the pointer is on screen.
+    fn pointer(&self) -> Point {
+        Point { x: 0.0, y: 0.0 }
+    }
     /// Keys and buttons the agent holds down now (`plan::Held::names`). A
     /// backend that posts system input tracks them, leaves them out of its
     /// "user holds a modifier" check, and lets go of them in `release_all`.

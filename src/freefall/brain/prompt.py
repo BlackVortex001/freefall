@@ -32,7 +32,7 @@ _MAC_SHORTCUTS = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 # Said to Live voice too (live/agent.py).
 APP_TIPS = """- In a spreadsheet (Excel), type one cell's value, then press down (next row) or tab (next column, and after a formula) before the next value; a click on a cell first selects it. Do not press return there: it asks the user every time.
-- On YouTube, after a search click the first video result to play it. With the video playing (not the search box focused): k play or pause, l forward 10 seconds, j back 10 seconds, f full screen, m mute, shift+n next video."""
+- On YouTube, for each search, also a new one, open "https://www.youtube.com/results?search_query=words+to+search" instead of typing in the page's search box: old text and its buttons get in the way there. If a video is playing, press k first to pause it. Then check that the results are for this search, and click the first video result to play it. With the video playing (not the search box focused): k play or pause, l forward 10 seconds, j back 10 seconds, f full screen, m mute, shift+n next video."""
 # Off macOS the shortcut key is ctrl; `cmd` (alias win) is the Windows or Super key.
 _WINDOWS_SHORTCUTS = (
     """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.

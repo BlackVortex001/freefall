@@ -722,7 +722,7 @@ def test_live_agent_end_to_end_with_fake_backend():
         await s.live_start()
         assert isinstance(s.live.backend, FakeLiveBackend)
         # utterance 1, pause, utterance 2, pause: sent like a client mic
-        for chunk in (tone(0.6), silence(0.5), tone(0.6), silence(0.5)):
+        for chunk in (tone(0.6), silence(0.7), tone(0.6), silence(0.7)):
             for i in range(0, len(chunk), 1920):
                 s.media(bytes([2]) + b"\0" * 12 + chunk[i : i + 1920])
             await asyncio.sleep(0.05)

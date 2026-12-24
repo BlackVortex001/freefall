@@ -8,18 +8,20 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
+use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends};
+use crate::backend::{AxAction, Backends, FocusRead};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::open::{self, OpenTarget};
 use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
+use crate::protocol::brain::AxFocus;
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{AudioLine, Incoming, Transport, WsTransport, audio_frame};
@@ -62,6 +64,10 @@ impl ClientConfig {
         }
     }
 }
+
+/// The brain counts a focus report only 1.2 s after the command that moved
+/// focus (its FOCUS_REPORT_LAG_S): read a little later than that.
+const FOCUS_REPORT_AFTER: Duration = Duration::from_millis(1300);
 
 /// `start` with an owner token, when the brain did not prove it holds it.
 pub const NOT_OURS: &str = "brain not verified: the program at the brain's address did not prove it is the brain \
@@ -185,6 +191,11 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// When to read the focused field next, and the last command by then.
+    focus_due: Option<(Instant, Option<String>)>,
+    focus_read: Option<(FocusRead, Option<String>)>,
+    /// The last report named a text field.
+    field_reported: bool,
     asker: Option<ConfirmAsker>,
     observer: Option<CommandObserver>,
     audio_seq: Arc<AtomicU32>,
@@ -237,6 +248,9 @@ impl<T: Transport> Client<T> {
             takeover: None,
             hold: None,
             monitor: None,
+            focus_due: Some((Instant::now(), None)),
+            focus_read: None,
+            field_reported: false,
             asker: None,
             observer: None,
             audio_seq: Arc::default(),
@@ -547,7 +561,10 @@ impl<T: Transport> Client<T> {
         let timeout = self.wake.map_or(timeout, |t| timeout.min(left(t)));
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
-            None => return self.run_queue().map(|_| None),
+            None => {
+                self.run_queue()?;
+                return self.report_focus().map(|_| None);
+            }
             Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
@@ -668,6 +685,9 @@ impl<T: Transport> Client<T> {
             // A stop while it ran (Esc twice during a question) already
             // answered for it and emptied the queue: answer once.
             if self.queue.front().is_some_and(|f| f.cmd_id == c.cmd_id) {
+                if !matches!(lines::parse(&c.line), Ok(Line::Wait { .. })) {
+                    self.focus_due = Some((Instant::now() + FOCUS_REPORT_AFTER, Some(c.cmd_id.clone())));
+                }
                 self.finished.push(result);
                 self.queue.pop_front();
             }
@@ -676,6 +696,62 @@ impl<T: Transport> Client<T> {
             }
         }
         self.send_results()
+    }
+
+    /// Tell the brain that a text field has focus, once per command and only
+    /// after focus had time to move: a phrase meant for it then need not ask
+    /// the person. Never its name: app text, and a page can name its chat box
+    /// like an address bar, where Return does not ask. Not in Private mode,
+    /// where a report must also say whether the target is in front, and not
+    /// while a key is held: the brain would count it as let go.
+    fn report_focus(&mut self) -> Result<(), String> {
+        if self.cfg.mode != Mode::Drive || self.session.is_none() || self.binding().is_some() {
+            return Ok(());
+        }
+        if self.focus_read.is_none() && self.focus_due.as_ref().is_some_and(|(at, _)| Instant::now() >= *at) {
+            let after = self.focus_due.take().and_then(|(_, after)| after);
+            self.focus_read = self.b.input.read_focus().map(|read| (read, after));
+        }
+        let role = match self.focus_read.as_ref().map(|(read, _)| read.try_recv()) {
+            None | Some(Err(TryRecvError::Empty)) => return Ok(()),
+            Some(Err(TryRecvError::Disconnected)) => None,
+            Some(Ok(role)) => role,
+        };
+        let after_cmd = self.focus_read.take().and_then(|(_, after)| after);
+        if self.focus_due.is_some() || !self.b.input.held().is_empty() {
+            return Ok(()); // a later command ran meanwhile: its own report follows
+        }
+        self.field_reported = role.is_some();
+        let state = ClientState {
+            held: Vec::new(),
+            frontmost_app: None,
+            pointer: self.b.input.pointer(),
+            drive_consent: Some(self.cfg.drive_consent),
+            ax_focus: role.map(|role| AxFocus {
+                role,
+                title: String::new(),
+                context: None,
+                after_cmd,
+            }),
+        };
+        self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// The brain may have let a space through because of the last report. When
+    /// focus has left that field since (the person, or the page), the space
+    /// could press a button: look again right before.
+    fn still_in_field(&mut self, line: &Line) -> bool {
+        let presses = match line {
+            Line::Type { text } => text.contains(char::is_whitespace),
+            Line::Press { keys } => keys.iter().any(|k| k == "space"),
+            _ => false,
+        };
+        !presses
+            || !self.field_reported
+            || self.b.input.read_focus().is_none_or(|read| {
+                let role = read.recv_timeout(Duration::from_millis(500));
+                role.is_ok_and(|r| r.is_some())
+            })
     }
 
     /// Where a command's pointer goes on screen, from its batch frame's mapping.
@@ -771,6 +847,9 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
+        }
+        if !self.still_in_field(&line) {
+            return Err("bad_command: focus left the text field; look at the screen and click the field again".into());
         }
         let Line::Type { text } = &line else {
             return self.post(c, &events, target);
@@ -1126,6 +1205,7 @@ impl<T: Transport> Client<T> {
             frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            ax_focus: None,
         };
         self.send(ev::CLIENT_STATE, &state)
     }

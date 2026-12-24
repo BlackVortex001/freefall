@@ -1,23 +1,26 @@
 """Per-run bridge from the streaming planner to an acknowledging client."""
 
+import asyncio
 import base64
 import math
 import os
+import time
 import uuid
 from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image
+
 from .. import draw
+from ..act.executor import ExecResult, Executor
+from ..act.keys import normalize_key
 from ..act.quartz import DryRunBackend
-from ..act.executor import Executor, ExecResult
 from ..brain.loop import STOPPED_BEFORE_SEND, Brain
 from ..clock import ActionTiming
 from ..commands import COORD_VERBS, ELEMENT_REF_VERBS, GUIDE_VERBS, MUTATING, Command, describe_command, parse_line
 from ..elements import _clean_text
 from ..platforms import resolve_platform
-from ..act.keys import normalize_key
-from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside
+from ..safety.gate import MODIFIER_KEYS, SafetyGate, _unside, presses_focus
 from ..tasks.routines import Recording
 
 
@@ -393,6 +396,7 @@ NAME_HINT = (
 )
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
+FOCUS_WAIT_S = 2.5  # a direct line waits at most this long for that report
 
 
 def _cmd_serial(cmd_id) -> int:
@@ -478,6 +482,19 @@ class SessionBrain(Brain):
         s = self.executor.s
         s.focus_moved_t = self._focus_moved_t
         s.focus_moved_serial = s.serial
+
+    async def _focus_reported(self):
+        """Wait (bounded) for the focus report that follows the last line that
+        moved focus: without it a phrase typed into the field just clicked
+        asks the person. Only with a client that reports its state."""
+        s = self.executor.s
+        end = time.monotonic() + FOCUS_WAIT_S
+        while (
+            0 < getattr(s, "state_t", 0.0) < s.focus_moved_t + FOCUS_REPORT_LAG_S
+            and time.monotonic() < end
+            and not self.interrupted.is_set()
+        ):
+            await asyncio.sleep(0.05)
 
     def client_focus(self):
         """The focused element of the target app (the frontmost app without
@@ -698,6 +715,8 @@ class SessionBrain(Brain):
                         # the batch may have opened a dialog.
                         newest = self.ring.newest() or frame
                         self.table = await self.elements.wait_for(newest.seq, frame.width, frame.height)
+                    if presses_focus(cmd):
+                        await self._focus_reported()
                     t = self.clock.now()
                     await self._dispatch(cmd, ActionTiming(1, i, cmd.raw, frame.t, t, t, t, t), frame)
                     last = self.timings[-1].extra

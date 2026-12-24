@@ -724,7 +724,10 @@ fn worker(
         }
         for r in c.results.drain(..) {
             let how = r.error.as_deref().unwrap_or("done");
-            journal::note("step", &format!("{} {how}", r.cmd_id));
+            // Which app a name opened: "Google" may be another one than meant.
+            let opened = r.observed.as_ref().and_then(|o| o["opened_app"].as_str());
+            let opened = opened.map(|app| format!(": {app}")).unwrap_or_default();
+            journal::note("step", &format!("{} {how}{opened}", r.cmd_id));
         }
         if c.stopped() {
             ui(ToUi::Held(None));

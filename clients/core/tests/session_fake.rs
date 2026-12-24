@@ -1057,6 +1057,56 @@ fn open_never_runs_outside_drive_and_is_not_announced_without_a_launcher() {
     }
 }
 
+/// The brain then need not ask before a phrase or a Return in a known field.
+#[test]
+fn drive_reports_the_focused_field_once_after_a_command() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    // The focus reports sent while the client runs for `ms`.
+    fn reports(c: &mut Client<MemTransport>, brain: &mut Brain, ms: u64) -> Vec<Value> {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            c.pump(Duration::from_millis(20)).unwrap();
+        }
+        let mut seen = Vec::new();
+        while let Some(Incoming::Text(t)) = brain.0.recv(Duration::from_millis(5)).unwrap() {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            assert_eq!(v["type"], json!("client.state"), "{v}");
+            assert_eq!(v["data"]["drive_consent"], json!(true));
+            seen.push(v["data"]["ax_focus"].clone());
+        }
+        seen
+    }
+    assert_eq!(reports(&mut c, &mut brain, 100), [Value::Null], "one at the start");
+    *h.focus.borrow_mut() = Some("field".into());
+    command(&mut brain, &mut c, json!([cmd("c_7", "click 10 10")]));
+    assert!(reports(&mut c, &mut brain, 1000).is_empty(), "focus may still move");
+    let field = json!({"role": "field", "title": "", "after_cmd": "c_7"});
+    assert_eq!(reports(&mut c, &mut brain, 700), [field]);
+    let r = command(&mut brain, &mut c, json!([cmd("c_8", r#"type "two words""#)]));
+    assert_eq!(r[0]["ok"], json!(true));
+    // The page moved focus to a button after the report: the space is not typed.
+    *h.focus.borrow_mut() = None;
+    let before = h.posted.borrow().len();
+    for (id, line) in [("c_9", r#"type "two words""#), ("c_10", "press space")] {
+        let r = command(&mut brain, &mut c, json!([cmd(id, line)]));
+        assert!(
+            r[0]["error"].as_str().unwrap().contains("focus left the text field"),
+            "{line}"
+        );
+    }
+    assert_eq!(h.posted.borrow().len(), before);
+}
+
 #[test]
 fn client_state_never_names_another_app() {
     let (mut c, mut brain, _) = session(Mode::DryRun, true);

@@ -16,6 +16,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
     IPersistFile, STGM_READ,
 };
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
@@ -61,7 +62,23 @@ fn run(target: &OpenTarget) -> Result<String, String> {
         }
         OpenTarget::App(want) => {
             let entries = start_menu();
-            let (name, entry) = open::pick(&entries, want)?;
+            let (name, entry) = match open::pick(&entries, want) {
+                Ok(found) => found,
+                Err(why) => {
+                    // Not in the Start menu (Chrome can be missing there): where
+                    // Windows itself looks up a program by its file name.
+                    let missing = !entries
+                        .iter()
+                        .any(|(n, _)| n.to_lowercase().contains(&want.trim().to_lowercase()));
+                    let path = open::program_file(want)
+                        .filter(|_| missing)
+                        .and_then(|file| app_path(&file));
+                    let (exe, _locked) =
+                        locked_program(&path.ok_or(why)?).map_err(|why| format!("bad_command: \"{want}\" {why}"))?;
+                    shell_open(&exe.to_string_lossy(), exe.parent())?;
+                    return Ok(want.clone());
+                }
+            };
             match entry {
                 Entry::Packaged(id) => shell_open(&format!("shell:AppsFolder\\{id}"), None)?,
                 Entry::Shortcut(lnk) => {
@@ -124,6 +141,29 @@ fn start_menu() -> Vec<(String, Entry)> {
         out.push((name, Entry::Packaged(id)));
     }
     out
+}
+
+/// Where `file` is installed, from the App Paths list that installers fill in.
+fn app_path(file: &str) -> Option<String> {
+    let key = HSTRING::from(format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{file}"));
+    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().find_map(|root| {
+        let mut buf = [0u16; 1024];
+        let mut bytes = size_of_val(&buf) as u32;
+        // SAFETY: reads one string into a buffer of the size given.
+        let read = unsafe {
+            RegGetValueW(
+                root,
+                &key,
+                None,
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut bytes),
+            )
+        };
+        let path = wide_str(&buf).trim().trim_matches('"').to_string();
+        (read.is_ok() && !path.is_empty()).then_some(path)
+    })
 }
 
 /// `Microsoft.WindowsNotepad` from `Microsoft.WindowsNotepad_8wekyb3d8bbwe!App`.
@@ -362,6 +402,14 @@ mod tests {
         }
         std::fs::remove_dir(base.join("linked")).unwrap();
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// Edge registers itself on every Windows, as Chrome does.
+    #[test]
+    fn a_registered_program_is_found_and_checked() {
+        let path = app_path("msedge.exe").expect("msedge.exe is registered");
+        locked_program(&path).unwrap_or_else(|e| panic!("{path} {e}"));
+        assert_eq!(app_path("freefall-no-such-app.exe"), None);
     }
 
     /// The runner's own Start menu: Edge is there, and it opens nothing.

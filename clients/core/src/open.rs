@@ -137,6 +137,19 @@ pub fn pick<'a, T: PartialEq>(entries: &'a [(String, T)], want: &str) -> Result<
     }
 }
 
+/// The program file an app is usually registered under when the Start menu
+/// has no entry for it: "Google Chrome" is `chrome.exe`.
+pub fn program_file(want: &str) -> Option<String> {
+    let want = want.trim().to_lowercase();
+    let want = want.strip_suffix(".exe").unwrap_or(&want).trim();
+    let name = ["google ", "mozilla ", "microsoft "]
+        .iter()
+        .find_map(|maker| want.strip_prefix(maker))
+        .unwrap_or(want);
+    let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_+".contains(c));
+    plain.then(|| format!("{name}.exe"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,6 +200,16 @@ mod tests {
         assert_eq!(parse("Paint.NET"), Ok(OpenTarget::App("Paint.NET".into())));
         for bad in ["", "..", "notepad.exe /c", "a\\b", "cmd|calc", "x\ny"] {
             assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_app_missing_from_the_start_menu_has_a_program_file() {
+        for name in ["Google Chrome", "chrome", " CHROME.exe "] {
+            assert_eq!(program_file(name).as_deref(), Some("chrome.exe"), "{name}");
+        }
+        for bad in ["", " ", "visual studio", "..", "a.b", "é"] {
+            assert_eq!(program_file(bad), None, "{bad:?}");
         }
     }
 
