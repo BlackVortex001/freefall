@@ -106,6 +106,8 @@ fn sha256(data: &[u8]) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -131,7 +133,12 @@ mod tests {
         assert!(std::fs::read(&path).is_ok());
         child.kill().unwrap();
         child.wait().unwrap();
-        std::fs::write(&path, b"abd").unwrap();
+        // Programs that other tests start meanwhile inherit the lock too.
+        let until = Instant::now() + Duration::from_secs(20);
+        while let Err(e) = std::fs::write(&path, b"abd") {
+            assert!(Instant::now() < until, "{e}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
         assert!(open_checked(&u).is_err(), "changed");
         u.size = 2;
         assert!(open_checked(&u).is_err(), "longer");
