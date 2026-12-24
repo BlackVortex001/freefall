@@ -492,17 +492,24 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     // When the person last stopped (or began) speaking in Live.
     let mut spoke: Option<Instant> = None;
     let live_off = |why: Option<String>| ui(ToUi::Live(app::Live::Off(why)));
+    let mut pending = None; // taken while looking for more sound
     loop {
         if client.is_none() && live.take().is_some() {
             live_off(None); // it ended with its session
         }
-        let msg = match client {
-            Some(_) => rx.try_recv().ok(),
-            None => match rx.recv() {
+        let msg = match (pending.take(), &client) {
+            (Some(m), _) => Some(m),
+            (None, Some(_)) => rx.try_recv().ok(),
+            (None, None) => match rx.recv() {
                 Ok(m) => Some(m),
                 Err(_) => break,
             },
         };
+        let msg = msg.map(|m| {
+            let (m, next) = app::merged(m, || rx.try_recv().ok());
+            pending = next;
+            m
+        });
         // (Re)connect when there is no session or it works in another app.
         let start = |client: &mut Option<Client<WsTransport>>,
                      brain: &mut Option<brain::Ensured>,

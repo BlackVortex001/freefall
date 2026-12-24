@@ -751,8 +751,90 @@ pub fn tone(line: &str) -> Tone {
     }
 }
 
+/// `first`, with the microphone sound waiting behind it (`next`), at most a
+/// second at once; and the message that comes after, if one was taken.
+///
+/// Windows gives 10 ms of sound at a time, but a turn of the worker's loop
+/// takes 16 ms there even with nothing to do (the shortest wait of Windows):
+/// one piece a turn, the voice arrived later and later.
+pub fn merged(first: ToWorker, mut next: impl FnMut() -> Option<ToWorker>) -> (ToWorker, Option<ToWorker>) {
+    const SECOND: usize = 48_000;
+    let mut first = first;
+    loop {
+        if !matches!(&first, ToWorker::Audio(pcm) | ToWorker::LiveAudio(pcm, _) if pcm.len() < SECOND) {
+            return (first, None);
+        }
+        match (&mut first, next()) {
+            (ToWorker::Audio(pcm), Some(ToWorker::Audio(more))) => pcm.extend(more),
+            (ToWorker::LiveAudio(pcm, on), Some(ToWorker::LiveAudio(more, same)))
+                if std::sync::Arc::ptr_eq(on, &same) =>
+            {
+                pcm.extend(more)
+            }
+            (_, other) => return (first, other),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Three seconds of microphone, 10 ms at a time, through the shortest wait
+    /// of the worker's loop: how late the last piece leaves.
+    fn lateness(merge: bool) -> std::time::Duration {
+        use std::time::{Duration, Instant};
+        let (tx, rx) = std::sync::mpsc::channel();
+        let from = Instant::now();
+        let mic = std::thread::spawn(move || {
+            for i in 1..=300u32 {
+                std::thread::sleep((Duration::from_millis(10) * i).saturating_sub(from.elapsed()));
+                tx.send(ToWorker::Audio(vec![0; 480])).unwrap();
+            }
+        });
+        let (_quiet, brain) = std::sync::mpsc::channel::<()>();
+        let (mut sent, mut pending) = (0, None);
+        while sent < 300 * 480 {
+            let mut msg = pending.take().or_else(|| rx.try_recv().ok());
+            if merge && let Some(m) = msg {
+                let (m, next) = merged(m, || rx.try_recv().ok());
+                (msg, pending) = (Some(m), next);
+            }
+            if let Some(ToWorker::Audio(pcm)) = msg {
+                sent += pcm.len();
+            }
+            let _ = brain.recv_timeout(Duration::from_millis(1));
+        }
+        mic.join().unwrap();
+        from.elapsed().saturating_sub(Duration::from_secs(3))
+    }
+
+    #[test]
+    fn the_microphone_never_falls_behind() {
+        let before = std::thread::spawn(|| lateness(false));
+        let all = lateness(true);
+        let one = before.join().unwrap();
+        println!("after 3 s of speech: one piece a turn {one:?} late, merged {all:?} late");
+        assert!(all < std::time::Duration::from_millis(300), "{all:?}");
+    }
+
+    #[test]
+    fn waiting_sound_leaves_at_once_and_in_order() {
+        let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let other = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let run = |rest: Vec<ToWorker>| {
+            let mut rest = rest.into_iter();
+            merged(ToWorker::LiveAudio(vec![1, 1], on.clone()), || rest.next())
+        };
+        let (m, next) = run(vec![ToWorker::LiveAudio(vec![2, 2], on.clone()), ToWorker::Stop]);
+        assert!(matches!(m, ToWorker::LiveAudio(p, _) if p == [1, 1, 2, 2]));
+        assert!(matches!(next, Some(ToWorker::Stop)), "nothing taken is lost");
+        // Another recording has its own switch.
+        let (m, next) = run(vec![ToWorker::LiveAudio(vec![2, 2], other)]);
+        assert!(matches!(m, ToWorker::LiveAudio(p, _) if p == [1, 1]));
+        assert!(matches!(next, Some(ToWorker::LiveAudio(..))));
+        let (m, _) = merged(ToWorker::Audio(vec![0; 480]), || Some(ToWorker::Audio(vec![0; 480])));
+        assert!(matches!(m, ToWorker::Audio(p) if p.len() == 48_000), "a second at most");
+        assert!(matches!(merged(ToWorker::Stop, || panic!()), (ToWorker::Stop, None)));
+    }
 
     #[test]
     fn the_loudest_sample_is_found_whatever_its_sign() {
