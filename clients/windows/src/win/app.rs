@@ -185,7 +185,7 @@ struct Ui {
     pending: Option<(Sender<Option<bool>>, Instant, String)>,
     /// Questions already answered for the rest of the task (Allow for this
     /// task), each with the window that was in front.
-    allowed: Vec<(String, (isize, String))>,
+    allowed: Vec<(app::Grant, (isize, String))>,
     point: Option<([f64; 2], String)>,
     /// Where Freefall's drawn pointer is now, on its way to `point`.
     pointer: [f64; 2],
@@ -1154,6 +1154,7 @@ fn live_ended(ui: &mut Ui, why: Option<String>) {
     }
     live_count(ui);
     ui.live_since = None;
+    ui.allowed.clear();
     let Some(usd) = ui.pill.live() else { return };
     answer_confirm(ui, false); // what it was about to do ends with it
     ui.pill.set_live(false);
@@ -2452,22 +2453,24 @@ fn place() -> (isize, String) {
     }
 }
 
-/// Drive only: elsewhere the keys do not go to the window in front. Never in
-/// Live, where one task has no clear end.
-fn may_allow(ui: &Ui, summary: &str) -> bool {
-    ui.settings.mode == Mode::Drive && ui.pill.live().is_none() && app::may_allow_for_task(summary)
+/// The grant this question can give, and where it holds. Drive only:
+/// elsewhere the keys do not go to the window in front.
+fn may_allow(ui: &Ui, summary: &str) -> Option<(app::Grant, (isize, String))> {
+    let grant = app::grant(summary).filter(|_| ui.settings.mode == Mode::Drive)?;
+    let at = match grant {
+        app::Grant::Site(_) => Default::default(), // a link needs no window
+        _ => place(),
+    };
+    Some((grant, at))
 }
 
 fn show_confirm(ui: &mut Ui, summary: String, seconds: f64, reply: Sender<Option<bool>>) {
     if let Some((old, _, _)) = ui.pending.take() {
         let _ = old.send(Some(false));
     }
-    if may_allow(ui, &summary) {
-        let here = place();
-        if ui.allowed.iter().any(|(s, at)| *s == summary && *at == here) {
-            let _ = reply.send(Some(true));
-            return;
-        }
+    if may_allow(ui, &summary).is_some_and(|grant| ui.allowed.contains(&grant)) {
+        let _ = reply.send(Some(true));
+        return;
     }
     ui.pending = Some((reply, Instant::now() + Duration::from_secs_f64(seconds), summary));
     ui.pill.ask();
@@ -2567,7 +2570,7 @@ fn show_pill(ui: &mut Ui) -> bool {
             None => ui.pill.text(),
         };
         let buttons: &[(i32, i32)] = match phase {
-            Phase::Confirm if ui.pending.as_ref().is_some_and(|(_, _, s)| may_allow(ui, s)) => {
+            Phase::Confirm if ui.pending.as_ref().is_some_and(|(_, _, s)| may_allow(ui, s).is_some()) => {
                 &[(ID_CANCEL, 76), (ID_ALLOW_TASK, 150), (ID_NOW, 64)]
             }
             Phase::Confirm => &[(ID_CANCEL, 76), (ID_NOW, 64)],
@@ -2958,9 +2961,9 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 ID_ALLOW_TASK => {
                     if let Some((_, until, summary)) = &ui.pending
                         && Instant::now() < *until
-                        && may_allow(ui, summary)
+                        && let Some(grant) = may_allow(ui, summary)
                     {
-                        ui.allowed.push((summary.clone(), place()));
+                        ui.allowed.push(grant);
                     }
                     answer_confirm(ui, true);
                 }
@@ -3066,7 +3069,10 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
             reply,
         } => return show_confirm(ui, summary, seconds, reply),
         ToUi::Idle => {
-            ui.allowed.clear();
+            // In Live a yes holds until Live ends, over every task in it.
+            if ui.pill.live().is_none() {
+                ui.allowed.clear();
+            }
             show_point(ui, None, String::new());
         }
         ToUi::Ink(ink) => draw_ink(ui, ink),

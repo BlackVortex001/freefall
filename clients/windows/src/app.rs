@@ -637,16 +637,39 @@ pub fn task_ended(event: &BrainEvent) -> bool {
     }
 }
 
-/// May one yes answer this same question for the rest of the task? Only Return
-/// where the brain asks because of what has focus (each cell of a sheet). A
-/// Return it asks about for another reason names none, and a press on a named
-/// button, a link or a typed text is asked every time.
-pub fn may_allow_for_task(summary: &str) -> bool {
-    ["press return", "press enter"].iter().any(|key| {
+/// What one yes answers for the rest of the task, or until Live ends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Grant {
+    /// Every link to this site, whatever window is in front.
+    Site(String),
+    /// This question again, in the same window.
+    Again(String),
+    /// Any text typed in the same window.
+    Text,
+}
+
+/// The grant a question can give, if any. Only what the brain asks as a
+/// precaution, because it cannot tell what has focus: a question it asks for
+/// a risk it saw (send, pay, delete), one that names a button, and a password
+/// field are asked every time. A text with an escape can hold a line break,
+/// which presses Return.
+pub fn grant(summary: &str) -> Option<Grant> {
+    if let Some((host, _)) = summary.strip_prefix("Open ").and_then(|s| s.split_once(" (http")) {
+        let plain = !host.is_empty() && !host.contains(char::is_whitespace);
+        return plain.then(|| Grant::Site(host.strip_prefix("www.").unwrap_or(host).into()));
+    }
+    let text = summary
+        .strip_prefix("type \"")
+        .and_then(|s| s.strip_suffix("\" (the focused element is unknown)"));
+    if let Some(text) = text {
+        return (!text.contains(['\\', '\n', '\r', '\t'])).then_some(Grant::Text);
+    }
+    let again = ["press return", "press enter"].iter().any(|key| {
         summary
             .strip_prefix(key)
             .is_some_and(|s| s.starts_with(" (the focused element is "))
-    })
+    });
+    again.then(|| Grant::Again(summary.into()))
 }
 
 /// How long a confirmation waits, as the macOS app: the brain's countdown,
@@ -1182,9 +1205,30 @@ mod tests {
             ("press shift+delete (the focused element is unknown)", false),
             ("Open https://example.com", false),
             ("type \"press return (the focused element is \"", false),
+            ("type \"two words\"", false), // asked for its risk
+            (r#"type "yes\n" (the focused element is unknown)"#, false),
+            (
+                r#"type "two words" (the focused element is unknown) (held: cmd)"#,
+                false,
+            ),
+            ("Type in a password field", false),
         ] {
-            assert_eq!(may_allow_for_task(summary), may, "{summary}");
+            assert_eq!(grant(summary).is_some(), may, "{summary}");
         }
+        let text = |t: &str| grant(&format!("type \"{t}\" (the focused element is unknown)"));
+        assert_eq!(text("two words"), Some(Grant::Text));
+        assert_eq!(text("two words"), text("three more words"));
+        let site = |s: &str| grant(s);
+        let youtube = Some(Grant::Site("youtube.com".into()));
+        assert_eq!(
+            site("Open www.youtube.com (https://www.youtube.com/results?search_query=a)"),
+            youtube
+        );
+        assert_eq!(site("Open youtube.com (https://youtube.com/)"), youtube);
+        assert_ne!(
+            site("Open youtube.com.example.org (https://youtube.com.example.org/)"),
+            youtube
+        );
         let mut p = [0.0, 0.0];
         let steps = (1..).find(|_| {
             p = glide(p, [3840.0, -2160.0]);

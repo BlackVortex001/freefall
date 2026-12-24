@@ -988,8 +988,8 @@ impl<T: Transport> Client<T> {
     /// `open "name"`: no input events. A session with a target app opens only
     /// that app (`Notepad` is `notepad.exe`) and no link. Dry-run plans it. A
     /// client with a launcher (`cfg.open`) opens in Drive only: a Start menu
-    /// app, or an http(s) link once the person said yes to that link (never
-    /// by policy alone). Esc twice or a takeover while they decide is a no.
+    /// app, or an http(s) link once the person said yes to that link or, for
+    /// this task, to its site (never by policy alone). Esc twice or a takeover while they decide is a no.
     fn open(&mut self, name: &str) -> Result<Value, String> {
         let target = open::parse(name)?;
         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
