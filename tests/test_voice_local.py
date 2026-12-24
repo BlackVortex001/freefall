@@ -408,6 +408,26 @@ def test_cloud_transcription_gets_the_language_too(monkeypatch):
     assert seen["url"].endswith("/audio/transcriptions") and urls == ["https://api.openai.com/v1"]
 
 
+def test_gpt_transcribe_gets_languages_and_context_and_its_echo_is_not_speech(monkeypatch):
+    said = ["Ouvre la calculatrice.", "Une personne dit à son ordinateur ce qu'il doit faire."]
+    bodies = []
+
+    def handler(req):
+        bodies.append(req.content.decode("utf-8", "replace"))
+        return httpx.Response(200, json={"text": said[len(bodies) - 1]})
+
+    monkeypatch.setattr(
+        "freefall.audio.stt.client", lambda _="": httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-0000000000000000")
+    stt = make_stt("openai:gpt-transcribe", Config(stt_language="fr"))
+    assert asyncio.run(stt.transcribe(b"\0\0" * 1600, 16000)) == said[0]
+    assert 'name="languages[]"\r\n\r\nfr\r\n' in bodies[0] and 'name="language"' not in bodies[0]
+    assert said[1] in bodies[0]
+    assert asyncio.run(stt.transcribe(b"\0\0" * 1600, 16000)) == ""
+    assert set(make_stt("openai:gpt-transcribe", Config()).form()) == {"model", "response_format"}
+
+
 def test_gemini_transcription_names_the_language_in_its_prompt():
     from freefall.audio.stt import GeminiTranscription
 

@@ -157,6 +157,11 @@ const TABLE: &[(&str, &str)] = &[
     ("On hold until the mouse rests", "En pause jusqu'à l'arrêt de la souris"),
     ("Transcribing", "Transcription"),
     ("Listening…", "J'écoute…"),
+    ("Wait: opening the microphone…", "Attendez : le micro s'ouvre…"),
+    (
+        "The microphone hears almost nothing. Speak closer, or raise its level in Windows Settings > System > Sound.",
+        "Le micro n'entend presque rien. Parlez plus près, ou montez son niveau dans Paramètres Windows > Système > Son.",
+    ),
     ("let go of the keys to send", "relâchez les touches pour envoyer"),
     ("Esc twice stops", "Échap deux fois arrête"),
     ("mic on", "micro ouvert"),

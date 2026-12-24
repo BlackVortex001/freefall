@@ -98,11 +98,13 @@ menu-bar popover:
   moves too.
 - **Push to talk.** Hold Ctrl+Space (Ctrl+Shift+Space when another program
   has Ctrl+Space) to talk; the default microphone is recorded as PCM16 at
-  24 kHz while the keys are held, then the brain transcribes it. The Talk
+  24 kHz while the keys are held and 0.3 s more (the end of the last word),
+  then the brain transcribes it. The pill says Listening once Windows has
+  opened the microphone. The Talk
   button does the same: press to start, press again (or Send on the pill) to
   end; Esc twice also ends it. With an
   OpenAI key saved, the app names OpenAI speech
-  (`--stt openai:gpt-4o-mini-transcribe`) to the brain it starts and says so
+  (`--stt openai:gpt-transcribe`) to the brain it starts and says so
   in the window; without one, push to talk is off. Like a typed ask, the
   first press asks first and records nothing: the disclosure names every
   company that gets something ("OpenRouter, and OpenAI for your voice"),

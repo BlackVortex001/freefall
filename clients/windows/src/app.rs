@@ -35,7 +35,21 @@ pub const CREDENTIAL_PREFIX: &str = "Freefall:";
 /// Push-to-talk speech when an OpenAI key is saved. Named to the brain with
 /// `--stt`: it started with `--only-named-hosted`, so it sends voice only to a
 /// service it was told.
-pub const SPEECH_MODEL: &str = "openai:gpt-4o-mini-transcribe";
+pub const SPEECH_MODEL: &str = "openai:gpt-transcribe";
+
+/// A recording whose loudest sample stays under this (about -36 dBFS) has no
+/// clear speech in it.
+pub const FAINT: u16 = 520;
+pub const FAINT_MIC: &str =
+    "The microphone hears almost nothing. Speak closer, or raise its level in Windows Settings > System > Sound.";
+
+/// The loudest sample of PCM16.
+pub fn peak(pcm: &[u8]) -> u16 {
+    pcm.chunks_exact(2)
+        .map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs())
+        .max()
+        .unwrap_or(0)
+}
 
 /// Worker thread -> window.
 #[derive(Debug)]
@@ -46,6 +60,8 @@ pub enum ToUi {
     Line(String),
     /// Something to know that is no result (who gets the voice): history only.
     Note(String),
+    /// The talk keys' microphone records from here on.
+    MicOn,
     /// Recording and any task ended at once, not by the brain (Esc twice, no
     /// microphone), and why.
     Halted(String),
@@ -694,6 +710,12 @@ pub fn tone(line: &str) -> Tone {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_loudest_sample_is_found_whatever_its_sign() {
+        assert_eq!(peak(&[]), 0);
+        assert_eq!(peak(&[1, 0, 0x00, 0x80, 2, 0]), 32768);
+    }
 
     #[test]
     fn the_brain_gets_the_models_key_and_an_openai_key_for_speech() {

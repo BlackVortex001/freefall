@@ -120,6 +120,16 @@ def pcm_to_wav(pcm: bytes, rate: int) -> bytes:
 KEYLESS_VENDORS = {"openai-compatible"}
 
 
+# What a recording is, in its own language: gpt-transcribe hears a short order
+# better with it. Never an example order: a model can echo it on noise.
+_CONTEXT = {
+    "en": "A person tells their computer what to do.",
+    "fr": "Une personne dit à son ordinateur ce qu'il doit faire.",
+    "es": "Una persona le dice a su ordenador lo que debe hacer.",
+    "ar": "شخص يخبر حاسوبه بما يجب أن يفعله.",
+}
+
+
 class OpenAITranscription:
     def __init__(self, model: str, api_key: str | None, base_url: str, vendor: str = "openai", language: str = ""):
         self.model = model
@@ -133,7 +143,13 @@ class OpenAITranscription:
 
     def form(self) -> dict[str, str]:
         data = {"model": self.model, "response_format": "json"}
-        if self.language:
+        if self.vendor == "openai" and self.model.startswith("gpt-transcribe"):
+            # It takes a list of languages instead of `language`, never both.
+            if self.language:
+                data["languages[]"] = self.language
+            if self.language in _CONTEXT:
+                data["prompt"] = _CONTEXT[self.language]
+        elif self.language:
             data["language"] = self.language
         return data
 
@@ -157,7 +173,8 @@ class OpenAITranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
-        return (resp.json().get("text") or "").strip()
+        text = (resp.json().get("text") or "").strip()
+        return "" if text and text == data.get("prompt") else text  # an echo, not speech
 
 
 class GeminiTranscription:

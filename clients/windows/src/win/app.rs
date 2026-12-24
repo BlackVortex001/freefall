@@ -135,6 +135,8 @@ struct Ui {
     plan_busy: bool,
     plan_stdin: Option<std::process::ChildStdin>,
     talking: Option<Arc<AtomicBool>>,
+    /// The same, once the keys are let go: it still records for `TAIL`.
+    ending: Option<Arc<AtomicBool>>,
     /// The microphone of Live voice, while it is on.
     live_mic: Option<Arc<AtomicBool>>,
     /// Its last recorder: the next one waits until this one has let go.
@@ -754,8 +756,13 @@ fn speaker(rx: Receiver<Option<String>>) {
 // --------------------------------------------------------------- push to talk
 
 /// Record the default microphone as PCM16 24 kHz mono (Windows converts)
-/// until `stop`, handing each chunk to `sink` as `kind`.
-fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>, kind: impl Fn(Vec<u8>) -> ToWorker) -> Result<(), String> {
+/// until `stop`, handing each chunk to `sink` as `kind`; `on` once it records.
+fn record(
+    stop: Arc<AtomicBool>,
+    sink: Sender<ToWorker>,
+    on: impl FnOnce(),
+    kind: impl Fn(Vec<u8>) -> ToWorker,
+) -> Result<(), String> {
     let e = |what: &'static str| move |err: windows::core::Error| format!("microphone: {what}: {err}");
     // SAFETY: COM calls on this thread's apartment; buffers are read only
     // between GetBuffer and ReleaseBuffer.
@@ -791,6 +798,7 @@ fn record(stop: Arc<AtomicBool>, sink: Sender<ToWorker>, kind: impl Fn(Vec<u8>) 
             return Ok(()); // ended while Windows got the microphone ready
         }
         client.Start().map_err(e("start"))?;
+        on();
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
             while capture.GetNextPacketSize().map_err(e("read"))? > 0 {
@@ -869,8 +877,15 @@ fn talk_start(ui: &mut Ui, click: bool) {
     let (flag, sink) = (stop.clone(), ui.worker.clone());
     let report = ui.post.clone();
     std::thread::spawn(move || {
-        if let Err(e) = record(flag, sink, ToWorker::Audio) {
-            report(ToUi::Halted(format!("{e}. Check Settings > Privacy > Microphone.")));
+        let loudest = std::cell::Cell::new(0);
+        let kind = |pcm: Vec<u8>| {
+            loudest.set(loudest.get().max(app::peak(&pcm)));
+            ToWorker::Audio(pcm)
+        };
+        match record(flag, sink, || report(ToUi::MicOn), kind) {
+            Err(e) => report(ToUi::Halted(format!("{e}. Check Settings > Privacy > Microphone."))),
+            Ok(()) if (1..app::FAINT).contains(&loudest.get()) => report(ToUi::Note(app::FAINT_MIC.into())),
+            Ok(()) => {}
         }
     });
     ui.talking = Some(stop);
@@ -954,7 +969,7 @@ fn live_began(ui: &mut Ui) {
         }
         let kind = |pcm| ToWorker::LiveAudio(pcm, flag.clone());
         // Once muted or ended, its failure is no news for what runs now.
-        if let Err(e) = record(flag.clone(), sink.clone(), kind)
+        if let Err(e) = record(flag.clone(), sink.clone(), || {}, kind)
             && !flag.load(Ordering::Relaxed)
         {
             let why = format!("{e}. Check Settings > Privacy > Microphone.");
@@ -1022,28 +1037,38 @@ fn talk_poll(ui: &mut Ui) {
     }
 }
 
-/// Stop recording; false when nothing was.
-fn stop_recording(ui: &mut Ui) -> bool {
+/// Stop recording at once; what was said is not sent.
+fn stop_recording(ui: &mut Ui) {
     // SAFETY: our own timer.
     unsafe {
         let _ = KillTimer(Some(ui.main), TIMER_TALK);
     }
-    let Some(stop) = ui.talking.take() else { return false };
-    stop.store(true, Ordering::Relaxed);
-    true
+    for stop in [ui.talking.take(), ui.ending.take()].into_iter().flatten() {
+        stop.store(true, Ordering::Relaxed);
+    }
 }
 
+/// People let go of the keys while they finish the last word.
+const TAIL: Duration = Duration::from_millis(300);
+
 fn talk_end(ui: &mut Ui) {
-    if !stop_recording(ui) {
-        return;
+    let Some(stop) = ui.talking.take() else { return };
+    // SAFETY: our own timer.
+    unsafe {
+        let _ = KillTimer(Some(ui.main), TIMER_TALK);
     }
+    ui.ending = Some(stop.clone());
     let mut p = POINT::default();
     // SAFETY: valid out pointer.
     let pointer = unsafe { GetCursorPos(&mut p) }.ok().map(|_| [p.x as f64, p.y as f64]);
     begin(ui, "", "Transcribing");
-    // Let the recorder hand over its last chunk first.
     let (worker, report) = (ui.worker.clone(), ui.post.clone());
     std::thread::spawn(move || {
+        std::thread::sleep(TAIL);
+        if stop.swap(true, Ordering::Relaxed) {
+            return; // stopped meanwhile (Esc twice)
+        }
+        // Let the recorder hand over its last chunk first.
         std::thread::sleep(Duration::from_millis(60));
         if worker.send(ToWorker::AudioEnd(pointer)).is_err() {
             report(ToUi::Halted(NO_WORKER.into()));
@@ -2395,7 +2420,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
         ToUi::Status(s) if s == "Listening" => set_text(ui.main, ID_STATUS, "Ready"),
         ToUi::Status(s) => set_text(ui.main, ID_STATUS, &s),
         ToUi::Line(l) | ToUi::Note(l) if !l.is_empty() => append_history(ui.main, &l),
-        ToUi::Line(_) | ToUi::Note(_) => {}
+        ToUi::Line(_) | ToUi::Note(_) | ToUi::MicOn => {}
         ToUi::Halted(why) => {
             stop_recording(ui);
             append_history(ui.main, &why);
@@ -3026,6 +3051,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         plan_busy: false,
         plan_stdin: None,
         talking: None,
+        ending: None,
         live_mic: None,
         live_recorder: None,
         live_since: None,
@@ -3076,9 +3102,11 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     toggle_main(w.main);
 
     ui.pill.listen(false);
+    ui.pill.on(&ToUi::MicOn);
     show_pill(&mut ui);
     shoot("4-pill-listening", w.pill, 12)?;
     ui.pill.listen(true);
+    ui.pill.on(&ToUi::MicOn);
     show_pill(&mut ui);
     shoot("5-pill-listening-button", w.pill, 12)?;
     ui.pill.hide();
@@ -3271,6 +3299,7 @@ fn run_inner() -> Result<(), String> {
             plan_busy: false,
             plan_stdin: None,
             talking: None,
+            ending: None,
             live_mic: None,
             live_recorder: None,
             live_since: None,

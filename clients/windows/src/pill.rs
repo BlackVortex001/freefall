@@ -43,6 +43,8 @@ pub struct Pill {
     /// Live voice, from the click that starts it: the last words, dollars,
     /// and whether the microphone is off for now.
     live: Option<(String, f64, bool)>,
+    /// Windows is still opening the microphone: words said now are lost.
+    opening: bool,
 }
 
 impl Pill {
@@ -80,6 +82,7 @@ impl Pill {
     pub fn listen(&mut self, click: bool) {
         *self = Pill {
             phase: Phase::Listening { click },
+            opening: true,
             task: std::mem::take(&mut self.task),
             held: self.held,
             live: self.live.take(),
@@ -160,6 +163,9 @@ impl Pill {
                 _ => {}
             }
         }
+        if matches!(m, ToUi::MicOn) {
+            self.opening = false;
+        }
         // The person is talking: news of the last task is only for the history.
         if matches!(self.phase, Phase::Listening { .. }) {
             return;
@@ -225,6 +231,7 @@ impl Pill {
                 let (words, usd) = self.live.as_ref().map_or(("", 0.0), |(w, u, _)| (w.as_str(), *u));
                 return (cut(words, MAX_CHARS), tr(&format!("{mic} · ${usd:.2}")).into());
             }
+            Phase::Listening { .. } if self.opening => ("Wait: opening the microphone…", ""),
             Phase::Listening { click: false } => ("Listening…", "let go of the keys to send"),
             Phase::Listening { click: true } => ("Listening…", ""),
             Phase::Working if self.live.is_some() => {
@@ -358,7 +365,10 @@ mod tests {
     fn talking_is_not_interrupted_by_the_last_task() {
         let mut p = Pill::default();
         p.listen(false);
+        assert_eq!(p.text().0, "Wait: opening the microphone…");
         p.on(&line("Stopped: x"));
+        p.on(&ToUi::MicOn);
+        assert_eq!(p.text().0, "Listening…");
         p.on(&ToUi::Idle);
         assert_eq!(p.phase, Phase::Listening { click: false });
         p.fail("microphone: read");
