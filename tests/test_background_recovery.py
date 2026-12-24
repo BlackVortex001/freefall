@@ -22,8 +22,8 @@ from freefall.decide.fake import FakeDecider
 from freefall.providers.fake import FakeProvider
 from freefall.server.dispatch import CLIPBOARD_NOTICE, MAX_RECOVERIES, RECOVERY_HINTS, recoverable
 from freefall.server.session import HISTORY_END, HISTORY_START, HISTORY_TTL_S, history_hint
-from brain_host import as_brain_host
-from test_server import ack, client, send, until
+from brain_host import as_brain_host, with_pictures
+from test_server import ack, client, frame, send, until
 
 import base64
 from io import BytesIO
@@ -70,6 +70,7 @@ def test_no_target_app_in_background_is_feedback_and_the_planner_recovers(monkey
             last = (await until(ws, "computer.commands"))["cmds"][0]
             assert last["line"] == 'done "opened Safari"'
             await ack(ws, last)
+            await ws.send(frame(18, "black"))  # the app always shows what followed
             await until(ws, "task.updated", state="done")
             assert not s.stopped
 
@@ -104,6 +105,7 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
             last = (await until(ws, "computer.commands"))["cmds"][0]
             assert last["line"] == 'done "typed"'
             await ack(ws, last)
+            await ws.send(frame(18, "black"))  # the app always shows what followed
             await until(ws, "task.updated", state="done")
             assert not s.stopped
 
@@ -139,7 +141,7 @@ def test_refusal_gets_a_retry_even_if_early_step_done_would_pass(monkeypatch, fi
             s.cfg.provider = "openrouter:test/planner"
             s.cfg.app_response_timeout_s = 0.01
             monkeypatch.setattr(s, "request", request)
-            return await s.brain(planning=True).run("open Safari")
+            return await with_pictures(s, s.brain(planning=True).run("open Safari"))
 
     result = asyncio.run(run())
     assert lines == [*sent, 'open "Safari"', 'done "opened Safari"']
@@ -361,6 +363,7 @@ def test_copy_sends_the_region_of_the_frame_as_a_picture(monkeypatch):
             # The user's clipboard was replaced: Freefall says so.
             assert (await until(ws, "say"))["text"] == CLIPBOARD_NOTICE
             await ack(ws, (await until(ws, "computer.commands"))["cmds"][0])
+            await ws.send(frame(18, "black"))
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
@@ -400,6 +403,7 @@ def test_drive_uses_the_display_name_reported_for_an_opened_app(monkeypatch):
             last = (await until(ws, "computer.commands"))["cmds"][0]
             assert last["line"] == 'done "OK"'
             await ack(ws, last)
+            await ws.send(frame(18, "black"))  # the app always shows what followed
             await until(ws, "task.updated", state="done")
 
     asyncio.run(run())
@@ -444,6 +448,7 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
             last = (await until(ws, "computer.commands"))["cmds"][0]
             assert last["line"] == 'done "OK"'
             await ack(ws, last)
+            await ws.send(frame(18, "black"))  # the app always shows what followed
             await until(ws, "task.updated", state="done")
             assert s.target_app == "FixtureApp" and s.capture_mode == "app"
             assert s.cfg.exclude_bundle_ids == ["com.example.hidden"]

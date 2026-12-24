@@ -13,6 +13,7 @@ import re
 
 import pytest
 
+from brain_host import with_pictures
 from freefall.brain.prompt import DRAW_IN_APP, system_prompt
 from freefall.commands import MAX_STROKE_POINTS, MAX_STROKES_PER_TURN
 from freefall.config import Config
@@ -203,7 +204,7 @@ def test_in_the_app_a_skipped_stroke_gets_no_command_id_and_does_not_stop_the_ta
         lines = "".join(f"drag {2 + i} 5 {2 + i} 30\n" for i in range(MAX_STROKES_PER_TURN + 2))
         try:
             brain = s.brain(model=FakeProvider(script=[lines, 'done "drew it"\n']))
-            result = await brain.run("draw lines")
+            result = await with_pictures(s, brain.run("draw lines"))
             return result, sent, brain
         finally:
             await s.close()

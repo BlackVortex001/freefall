@@ -628,6 +628,36 @@ const TABLE: &[(&str, &str)] = &[
     ),
     // The vaguest.
     ("Done: {}", "Terminé : {}"),
+    (
+        "Partly done: {}. Not on screen: {}. Could not be checked: {}.",
+        "Partiellement terminé : {}. Pas à l'écran : {}. Impossible à vérifier : {}.",
+    ),
+    (
+        "Partly done: {}. Not on screen: {}.",
+        "Partiellement terminé : {}. Pas à l'écran : {}.",
+    ),
+    (
+        "Not verified: {}. Not on screen: {}. Could not be checked: {}.",
+        "Non vérifié : {}. Pas à l'écran : {}. Impossible à vérifier : {}.",
+    ),
+    (
+        "Not verified: {}. Not on screen: {}.",
+        "Non vérifié : {}. Pas à l'écran : {}.",
+    ),
+    (
+        "Not verified: {}. Could not be checked: {}.",
+        "Non vérifié : {}. Impossible à vérifier : {}.",
+    ),
+    ("Not verified: {}", "Non vérifié : {}"),
+    ("Blocked: {}", "Bloqué : {t}"),
+    ("Stopped before any action", "Arrêté avant toute action"),
+    ("Stopped. Last step sent: {}", "Arrêté. Dernière étape envoyée : {t}"),
+    ("typed text", "texte saisi"),
+    ("pressed a key", "touche envoyée"),
+    ("opened an app or a page", "ouverture d'une appli ou d'une page"),
+    ("scrolled", "défilement"),
+    ("dragged", "glisser"),
+    ("clicked", "clic"),
     ("Stopped: {}", "Arrêté : {t}"),
     ("Update: {}", "Mise à jour : {t}"),
     ("Error: {}", "Erreur : {t}"),
@@ -649,6 +679,18 @@ mod tests {
             (
                 "Stopped: command failed or denied: open (bad_command: the person did not agree to open this link)",
                 "Arrêté : action échouée ou refusée : open (vous n'avez pas accepté d'ouvrir ce lien)",
+            ),
+            (
+                "Not verified: J'ai saisi les chiffres. Could not be checked: A4 = 60.",
+                "Non vérifié : J'ai saisi les chiffres. Impossible à vérifier : A4 = 60.",
+            ),
+            (
+                "Blocked: Task exceeded its time limit",
+                "Bloqué : La tâche a dépassé sa limite de temps",
+            ),
+            (
+                "Stopped. Last step sent: typed text",
+                "Arrêté. Dernière étape envoyée : texte saisi",
             ),
             ("Error: No speech heard", "Erreur : Aucune parole entendue"),
             ("mic on · Esc twice stops", "micro ouvert · Échap deux fois arrête"),
@@ -708,7 +750,8 @@ mod tests {
             joined.push_str(line);
         }
         // Pieces the code puts together only when it says them.
-        const JOINED_WHEN_SAID: [&str; 7] = [
+        const JOINED_WHEN_SAID: [&str; 8] = [
+            ". Could not be checked: ",
             "Live: act: ",
             "microphone: no microphone: ",
             " turns without finishing",

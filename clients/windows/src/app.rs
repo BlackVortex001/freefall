@@ -606,16 +606,51 @@ pub fn disclosure(provider: &str) -> String {
     )
 }
 
+/// The error codes the brain sends right before the end of the same task.
+const TASK_FAILED: [&str; 8] = [
+    "partial",
+    "unverified",
+    "max_turns",
+    "timeout",
+    "stopped",
+    "stuck",
+    "error",
+    "task",
+];
+
+/// A task that did not end as done: not verified, partly done, blocked or
+/// stopped, from the brain's last note about it.
+fn how_it_ended(t: &freefall_client_core::protocol::TaskUpdated) -> String {
+    let note = t.notes.last().map_or("", String::as_str);
+    let said = [
+        "Not verified: ",
+        "Partly done: ",
+        "Stopped. ",
+        "Stopped before any action",
+    ];
+    if note.is_empty() || note == "Task stopped" {
+        format!("Stopped: {}", t.title)
+    } else if said.iter().any(|s| note.starts_with(s)) {
+        note.into()
+    } else if let Some(why) = note.strip_prefix("Task stopped: ") {
+        format!("Stopped: {why}")
+    } else {
+        format!("Blocked: {}", note.strip_prefix("Stopped: ").unwrap_or(note))
+    }
+}
+
 /// What the window shows for a brain event, if anything.
 pub fn describe(event: &BrainEvent) -> Option<ToUi> {
     match event {
         BrainEvent::Label(l) => Some(ToUi::Status(l.label.clone())),
         // Only Freefall's own questions have a French version.
         BrainEvent::Say(s) => Some(ToUi::Say(tr(&s.text).into())),
+        // The end of the task, just after, says it in the right words.
+        BrainEvent::Error(e) if TASK_FAILED.contains(&e.code.as_str()) => None,
         BrainEvent::Error(e) => Some(ToUi::Line(format!("Error: {}", e.message))),
         BrainEvent::TaskUpdated(t) => match t.state.as_str() {
             "done" => Some(ToUi::Line(format!("Done: {}", t.title))),
-            "stopped" => Some(ToUi::Line(format!("Stopped: {}", t.title))),
+            "stopped" => Some(ToUi::Line(how_it_ended(t))),
             _ => None,
         },
         BrainEvent::LiveState(l) if l.on => Some(ToUi::Live(Live::On)),
@@ -799,7 +834,10 @@ pub fn tone(line: &str) -> Tone {
         Tone::Ask
     } else if line.starts_with("Done: ") {
         Tone::Good
-    } else if line.starts_with("Error: ") || line.starts_with("Stopped") {
+    } else if ["Error: ", "Stopped", "Blocked: ", "Not verified: ", "Partly done: "]
+        .iter()
+        .any(|s| line.starts_with(s))
+    {
         Tone::Bad
     } else {
         Tone::Plain
@@ -1036,6 +1074,7 @@ mod tests {
                 task_id: serde_json::json!(1),
                 state: state.into(),
                 title: "Search".into(),
+                notes: vec![],
             })
         };
         assert!(matches!(describe(&task("done")), Some(ToUi::Line(s)) if s == "Done: Search"));
@@ -1047,6 +1086,42 @@ mod tests {
             detail: None
         })));
         assert!(!task_ended(&label), "Thinking is still working");
+    }
+
+    #[test]
+    fn a_task_that_did_not_end_as_done_says_how_it_ended() {
+        for (note, line) in [
+            ("", "Stopped: Search"),
+            ("Not verified: the digits are in", "Not verified: the digits are in"),
+            ("Partly done: a. Not on screen: b.", "Partly done: a. Not on screen: b."),
+            (
+                "Stopped. Last step sent: typed text",
+                "Stopped. Last step sent: typed text",
+            ),
+            (
+                "Task stopped: command failed or denied: click",
+                "Stopped: command failed or denied: click",
+            ),
+            ("Task exceeded its time limit", "Blocked: Task exceeded its time limit"),
+            (
+                "Stopped: the same actions kept repeating",
+                "Blocked: the same actions kept repeating",
+            ),
+        ] {
+            let data = serde_json::json!({"task_id": 1, "state": "stopped", "title": "Search", "origin": "user",
+                "notes": if note.is_empty() { vec![] } else { vec!["expect: b", note] }});
+            let end = BrainEvent::TaskUpdated(serde_json::from_value(data).unwrap());
+            assert!(matches!(describe(&end), Some(ToUi::Line(s)) if s == line && tone(&s) == Tone::Bad));
+        }
+        let err = |code: &str| {
+            describe(&BrainEvent::Error(ErrorEvent {
+                code: code.into(),
+                message: "x".into(),
+                speech_fallback: None,
+            }))
+        };
+        assert!(err("unverified").is_none() && err("partial").is_none());
+        assert!(err("audio").is_some() && err("instant").is_some());
     }
 
     #[test]

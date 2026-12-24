@@ -88,7 +88,9 @@ def live_prompt(
         + ("" if sys.platform == "darwin" else "playpause, press nexttrack, press previoustrack, press ")
         + "volumeup, press volumedown (a small step each, several lines for more) or press mute; open or click nothing for that.",
         "When act returns, the newest frame shows the result: read it there and answer. "
-        "Do not run a finished step again just to verify it.",
+        "Do not run a finished step again just to verify it. ok only means the input was sent: if the newest frame "
+        "does not show the result, say what you did and that you could not check it, never that it worked. "
+        "When several results were asked, say which ones show and which do not.",
         "If you are not sure what the user said, ask in a few words instead of guessing.",
     ]
     if opens:
@@ -1066,7 +1068,8 @@ class LiveAgent:
             return {"ok": False, "error": "no verifier: read the newest frame yourself"}
         if self.last_act_t is not None:
             # look at a frame taken after the last action
-            await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2)
+            if not await self.s.ring.wait_for(lambda f: f.t > self.last_act_t + 0.15, timeout=1.2):
+                return {"ok": False, "error": "no new picture since the last act: say you could not check it"}
         frame = self.s.ring.newest()
         if frame is None:
             return {"ok": False, "error": "no screen frame"}

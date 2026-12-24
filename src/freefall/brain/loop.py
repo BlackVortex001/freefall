@@ -22,6 +22,7 @@ from ..act.events import HeldState, OSEvent
 from ..act.executor import ExecResult, type_refusal
 from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
+from ..capture.ring import shows_after
 from ..clock import ActionTiming, SessionClock
 from .. import draw
 from ..commands import (
@@ -62,7 +63,7 @@ from ..tasks import TaskStore
 from ..telemetry import Telemetry
 from ..types import Frame
 from ..platforms import resolve_platform
-from .prompt import build_context, system_prompt
+from .prompt import build_context, plain_note, system_prompt
 from .stream_guard import StreamGuard
 
 DEICTIC = re.compile(r"\b(this|that|these|those|here|there|it)\b", re.I)
@@ -326,9 +327,18 @@ def same_app(opened: str, front: str) -> bool:
     return bool(a and b) and (a in b or b in a or b == "finder")
 
 
+# Results the model expects to see, written before it acts (note "expect: ...").
+EXPECT = re.compile(r"\s*expect\s*:\s*(\S.*)", re.I | re.S)
+MAX_EXPECTED = 5
+SELECTS = [{"control", "a"}, {"control", "l"}, {"cmd", "a"}, {"cmd", "l"}]
+# A result is on screen, or is not; between the two nobody can tell.
+SEEN_NO, SEEN_YES = 0.4, 0.6
+VERIFY_S = 5.0  # one check of a done, its second look included
+
+
 @dataclass
 class RunResult:
-    status: str  # done | asked | unverified | max_turns | timeout | stopped | stuck | error
+    status: str  # done | asked | partial | unverified | max_turns | timeout | stopped | stuck | error
     summary: str = ""
     turns: int = 0
     commands: int = 0
@@ -339,6 +349,11 @@ class RunResult:
     # call itself failed (bad key, rate limit, network, a reply that could not
     # be read); "" for any other failure.
     failed_model: str = ""
+    # status "partial" or "unverified": the expected results the screen showed,
+    # those it did not show, and those nobody could judge.
+    seen: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    unclear: list[str] = field(default_factory=list)
 
 
 class Printer:
@@ -406,12 +421,22 @@ class Brain:
         front_app: FrontApp | None = None,
         frames_held: Callable[[], tuple[str, float] | None] | None = None,
         frame_ready: Callable[[Frame], bool] | None = None,
+        verifier: Decider | None = None,
     ):
         self.provider = provider
         # (reason, brain time the hold was reported) while the client holds
         # screen frames, else None (server/session.py). No turn plans on, and
         # no done is judged from, a frame that arrived before the hold.
         self.frames_held = frames_held
+        # Looks at the screen when the decider cannot (the offline one).
+        self.verifier = verifier
+        self._expected: list[str] = []  # results the model said would show, before acting
+        self._judged: dict[str, float] = {}  # those results at the last look
+        self._unproven = ""  # why the last done check gave no verdict
+        self._done_refused = 0
+        self._typed: set[str] = set()  # texts sent in this run
+        self._replaces = False  # the last line sent selected all: a text now replaces what is there
+        self.last_sent: str = ""  # verb of the last line that acted
         self._verify_held: str | None = None  # why the last done check was not judged
         self.frame_ready = frame_ready
         # Reads and activates the frontmost app (act/focus.py); the CLI sets
@@ -586,6 +611,9 @@ class Brain:
         """The user changed the running task. The request itself grows, so the
         risk check and the done check judge the corrected task too."""
         self.task = f"{self.task} (the user then corrected this while it ran: {text})"
+        # What was expected, tried and typed belongs to the request before.
+        self._expected, self._judged, self._done_refused = [], {}, 0
+        self._typed.clear()
         self.feedback.append(
             f"The user corrected the task: {text!r}. It wins over the original request where they differ. "
             "Keep the finished work that still fits and change only what follows."
@@ -609,15 +637,16 @@ class Brain:
             return None
         return Mapping.for_frame(frame).to_shot(gx, gy)
 
-    async def _decide(self, questions, *, text: str, images=()) -> list | None:
-        if self.decider is None:
+    async def _decide(self, questions, *, text: str, images=(), decider=None, seconds=8.0) -> list | None:
+        decider = decider or self.decider
+        if decider is None:
             return None
         t0 = time.perf_counter()
         try:
             # asyncio.timeout, not wait_for: on Python 3.11 wait_for drops a
             # cancel that lands as the answer arrives (tests/test_no_wait_for.py).
-            async with asyncio.timeout(8.0):
-                answers = await self.decider.decide(questions, text=text, images=list(images))
+            async with asyncio.timeout(seconds):
+                answers = await decider.decide(questions, text=text, images=list(images))
         except Exception as exc:
             self.print(f"decide {','.join(q.name for q in questions)} failed: {type(exc).__name__}: {str(exc)[:120]}")
             self._log("decision_error", questions=[q.name for q in questions], error=str(exc)[:300])
@@ -625,7 +654,7 @@ class Brain:
         ms = (time.perf_counter() - t0) * 1000
         self._log(
             "decision",
-            backend=getattr(self.decider, "name", ""),
+            backend=getattr(decider, "name", ""),
             ms=round(ms, 1),
             answers=[{k: v for k, v in a.__dict__.items() if v is not None} for a in answers],
         )
@@ -1388,6 +1417,10 @@ class Brain:
         # run keeps its notes on its own task (note_task_id).
         note_task_id: int | None = None
         if cmd.verb == "note":
+            if (m := EXPECT.match(cmd.args["text"])) and len(self._expected) < MAX_EXPECTED:
+                what = plain_note(m.group(1))[:160]
+                if what and what not in self._expected:
+                    self._expected.append(what)
             if self.note_task_id is not None:
                 note_task_id = self.note_task_id
             else:
@@ -1516,7 +1549,11 @@ class Brain:
             # post time, seq and change count always describe that one line.
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
+            if cmd.verb in ("type", "el_type"):
+                self._typed.add(cmd.args["text"])  # also a failed one: part of it may be there
+            self._replaces = cmd.verb == "press" and set(cmd.args["keys"]) in SELECTS
             if res.error is None:
+                self.last_sent = cmd.verb
                 self._last_mutating_cmd, self._changes_at_mutation = cmd, changes0
                 self._seq_at_mutation = seq0
                 self._last_posted_client_t = res.posted_client_t
@@ -2309,7 +2346,7 @@ class Brain:
 
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
-        if self._frames_held_now():
+        if self._frames_held_now() or (self.cfg.app_client and not self._shows_last_act(self.ring.newest())):
             return None  # the newest frame may be stale; the turn waits for a fresh one
         frame = self.ring.newest()
         if frame is None:
@@ -2327,6 +2364,40 @@ class Brain:
         self.print(f"early step_done p={answers[0].probability:.2f} ({answers[0].latency_ms:.0f} ms)")
         return answers[0].probability
 
+    def _one_more_try(self) -> bool:
+        """After a done the screen contradicts, an app's task gets one more try."""
+        self._done_refused += 1
+        return not self.cfg.app_client or self._done_refused < 2
+
+    def _no_more(self, turn: int) -> str:
+        return "no turns left" if turn >= self.cfg.max_turns else "no tries left"
+
+    def _retry_rules(self) -> str:
+        if not self.cfg.app_client:
+            return ""
+        missing = "; ".join(w for w, p in self._judged.items() if p <= SEEN_NO)
+        return (f" Not on screen: {missing}." if missing else "") + (
+            " This is the last try: do only what is missing. Never send, pay, delete or type again "
+            "what may already have happened."
+        )
+
+    def types_again(self, cmd: Command) -> bool:
+        """After a refused done, a text already sent goes only over a selection:
+        the first one may have arrived without showing."""
+        return (
+            self.cfg.app_client
+            and self._done_refused > 0
+            and cmd.verb in ("type", "el_type")
+            and cmd.args["text"] in self._typed
+            and not self._replaces
+        )
+
+    def _sort_results(self, result: RunResult) -> None:
+        for what, p in self._judged.items():
+            (result.seen if p >= SEEN_YES else result.missing if p <= SEEN_NO else result.unclear).append(what)
+        if result.seen and result.missing:
+            result.status = "partial"
+
     async def _verify_done(self, summary: str) -> float | None:
         # The caller settled: the done turn may have acted, judge the frame that shows it.
         if why := self._app_check():
@@ -2339,17 +2410,54 @@ class Brain:
             self.print(f"done not judged: the app is holding screen frames ({why})")
             self._verify_held = why
             return None
-        frame = self.ring.newest()
-        if frame is None:
+        if not self.cfg.app_client:
+            frame = self.ring.newest()
+            return None if frame is None else await self._look(summary, frame)
+        self._unproven = ""
+        if self.verifier is None and getattr(self.decider, "name", "") == "local":
+            self._unproven = "nothing here can look at the screen"
             return None
+        loop = asyncio.get_running_loop()
+        end = loop.time() + VERIFY_S
+        # poll: a frame's capture time can arrive after the frame.
+        if not await self.ring.wait_for(self._shows_last_act, VERIFY_S, poll=0.05):
+            self._unproven = "no new picture of the screen came after the last action"
+            return None
+        frame = self.ring.newest()
+        p = await self._look(summary, frame, end - loop.time())
+        if self._unproven or (p is not None and p < self.cfg.done_threshold):
+            # The page may be slow: one more look, once the screen changed.
+            seq = frame.seq
+            if await self.ring.wait_for(lambda f: f.changed and f.seq > seq, max(0.0, end - loop.time())):
+                p = await self._look(summary, self.ring.newest(), max(0.5, end - loop.time()))
+        return p
+
+    def _shows_last_act(self, frame: Frame | None) -> bool:
+        if frame is None or self._last_dispatch_t is None:
+            return frame is not None
+        return shows_after(frame, self._last_dispatch_t, self._last_dispatch_client_t)
+
+    async def _look(self, summary: str, frame: Frame, seconds: float = 8.0) -> float | None:
+        """How surely `frame` shows the task done: the lowest of its expected
+        results that it does not show, None when nobody can tell."""
+        self._judged, self._unproven = {}, ""
+        asked = dict(zip((f"result_{i}" for i in range(MAX_EXPECTED)), self._expected))
         answers = await self._decide(
-            [dq.step_done()],
+            [dq.step_done(), *(dq.result_shown(name, what) for name, what in asked.items())],
             text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
             images=[frame],
+            decider=self.verifier,
+            seconds=seconds,
         )
-        if not answers or answers[0].probability is None:
+        if not answers or any(a.probability is None for a in answers):
             return None
-        p = answers[0].probability
+        self._judged = {asked[a.name]: a.probability for a in answers if a.name in asked}
+        p = min([answers[0].probability, *(p for p in self._judged.values() if p <= SEEN_NO)])
+        unsure = [w for w, p_ in self._judged.items() if SEEN_NO < p_ < SEEN_YES]
+        low = SEEN_NO if self.verifier is not None else self.cfg.done_threshold
+        if p > low and (unsure or (self.verifier is not None and p < SEEN_YES)):
+            self._unproven = "the screen does not show it clearly"
+            return None
         self.print(f"step_done p={p:.2f} ({answers[0].backend}, {answers[0].latency_ms:.0f} ms)")
         return p
 
@@ -2552,7 +2660,9 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
-                if (self.cfg.verify_done or acted) and await self._settle():
+                unmoved = (self.cfg.verify_done or acted) and await self._settle()
+                # An app can stop sending pictures: an old one says nothing about the action.
+                if unmoved and (not self.cfg.app_client or self._shows_last_act(self.ring.newest())):
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
                     self.print("done refused: the last action changed nothing on screen")
@@ -2564,11 +2674,13 @@ class Brain:
                     )
                     if self._after_repeat(changes0, result):
                         break
-                    if turn < self.cfg.max_turns:
+                    if turn < self.cfg.max_turns and self._one_more_try():
                         self._done_summary = None
                         continue
                     result.status, result.summary = "unverified", summary
-                    result.error = "model said done but its last action changed nothing on screen (no turns left)"
+                    result.error = (
+                        f"model said done but its last action changed nothing on screen ({self._no_more(turn)})"
+                    )
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
@@ -2579,28 +2691,31 @@ class Brain:
                         f"model said done but the app held the screen until the deadline ({self._verify_held}), "
                         "so it was not checked"
                         if self._verify_held
-                        else "model said done but step_done returned no verdict"
+                        else f"model said done but {self._unproven or 'step_done returned no verdict'}"
                     )
+                    self._sort_results(result)
                     break
                 if p is not None and p < self.cfg.done_threshold:
                     # Verification already waited for the screen. Count this
                     # attempt before a retry, including a skipped last turn.
                     if not self.cfg.dry_run and self._after_repeat(changes0, result):
                         break
-                    if not self.cfg.dry_run and turn < self.cfg.max_turns:
+                    if not self.cfg.dry_run and turn < self.cfg.max_turns and self._one_more_try():
                         self.print(f"not done yet: step_done p={p:.2f} < {self.cfg.done_threshold}, continuing")
                         self.feedback.append(
                             f"Verifier thinks the task is not done yet (p={p:.2f}). Check the screen and continue."
+                            + self._retry_rules()
                         )
                         self._done_summary = None
                         continue
-                    why = "dry-run: the screen never changes" if self.cfg.dry_run else "no turns left"
+                    why = "dry-run: the screen never changes" if self.cfg.dry_run else self._no_more(turn)
                     result.status = "unverified"
                     result.summary = summary
                     result.error = (
                         f"model said done but step_done p={p:.2f} < {self.cfg.done_threshold} "
                         f"(the latest screenshot does not show the claimed effect; {why})"
                     )
+                    self._sort_results(result)
                     break
                 if self.user_paused:
                     self._done_summary = None

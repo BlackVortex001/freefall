@@ -8,7 +8,7 @@ from freefall.brain.loop import global_shortcut, same_app
 from freefall.commands import parse_line
 from freefall.decide.fake import FakeDecider
 
-from brain_host import as_brain_host
+from brain_host import as_brain_host, with_pictures
 from test_brain import make
 
 
@@ -69,7 +69,7 @@ def test_background_refuses_spotlight_and_skips_the_rest_of_the_turn(monkeypatch
     )
     brain.cfg.dry_run = False
     brain.frontmost_app = lambda: "Google Chrome"
-    result = asyncio.run(brain.run("Can you open up Google Chrome?"))
+    result = asyncio.run(with_pictures(brain, brain.run("Can you open up Google Chrome?")))
     # Nothing from the Spotlight turn reached the app, and its done was not taken.
     assert backend.posted == []
     assert result.status == "done" and result.turns == 2
@@ -125,7 +125,7 @@ def test_background_done_after_open_is_not_checked_against_the_front_app(monkeyp
     )
     brain.cfg.dry_run = False
     brain.frontmost_app = lambda: "Safari"
-    result = asyncio.run(brain.run("open Google Chrome"))
+    result = asyncio.run(with_pictures(brain, brain.run("open Google Chrome")))
     assert result.status == "done" and result.turns == 1
     assert len(provider.calls) == 1
     assert brain._app_check() is None

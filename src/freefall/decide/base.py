@@ -14,6 +14,7 @@ string after the first colon (for "structured:openrouter:x/y" it is
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Literal, Protocol, Sequence, runtime_checkable
 
@@ -110,6 +111,17 @@ def step_done() -> Question:
         name="step_done",
         kind="predicate",
         instructions=("Looking at the latest screenshot, has the expected effect described in the text happened?"),
+    )
+
+
+def result_shown(name: str, what: str) -> Question:
+    return Question(
+        name=name,
+        kind="predicate",
+        instructions=(
+            "Does the latest screenshot, or the app state in the text, show this result? Near 1: it is visible. "
+            f"Near 0: what is visible contradicts it. 0.5: it cannot be seen either way. Result: {json.dumps(what)}"
+        ),
     )
 
 

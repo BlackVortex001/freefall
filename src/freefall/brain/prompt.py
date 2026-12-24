@@ -41,6 +41,7 @@ _WINDOWS_SHORTCUTS = (
 - Use ctrl+c and ctrl+v for the clipboard. press del removes the next character, press backspace the previous one.
 - In type "...", write each backslash of a path twice: type "C:\\\\Temp\\\\new.txt". A single \\n is a new line and \\t a tab.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands.
+- Asked for several results (three amounts and their sum), first write one note "expect: ..." line for each result the screen will show (note "expect: A4 shows 60, the sum"), at most 5, then act. They are checked on screen when you write done: leave each one visible (in Excel, select the cell that holds a formula, so the formula bar shows it).
 """
     + APP_TIPS
     + """

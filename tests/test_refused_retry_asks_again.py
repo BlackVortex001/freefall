@@ -16,7 +16,7 @@ import pytest
 from freefall.decide.fake import FakeDecider
 from brain_host import as_brain_host
 from test_background_recovery import planner, refuse
-from test_server import DELETE, ack, client, send, until
+from test_server import DELETE, ack, client, frame, send, until
 
 
 async def answer(ws, approved):
@@ -37,6 +37,7 @@ async def to_the_end(ws, timeout=20):
                 for c in data["cmds"]:
                     posted.append(c["line"])
                     await ack(ws, c)
+                    await ws.send(frame(18 + len(posted), "black" if len(posted) % 2 else "white"))
             elif kind == "task.updated" and data.get("state") in ("done", "stopped"):
                 return data["state"], posted, asked
 

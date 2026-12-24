@@ -48,3 +48,22 @@ def reads_windows_keys() -> bool:
     import freefall.act.keys as keys
 
     return keys.sys.platform == "win32"
+
+
+async def with_pictures(source, running):
+    """Await `running` while `source` (a session or a brain) keeps getting
+    pictures of an unchanged screen, as every client sends."""
+    import asyncio
+    from dataclasses import replace
+
+    async def pictures():
+        while True:
+            await asyncio.sleep(0.02)
+            if (last := source.ring.newest()) is not None:
+                source.ring.push(replace(last, t=source.clock.now(), changed=False))
+
+    feed = asyncio.create_task(pictures())
+    try:
+        return await running
+    finally:
+        feed.cancel()

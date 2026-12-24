@@ -552,6 +552,8 @@ class SessionBrain(Brain):
             return  # past this turn's mouse-drawing limit: no command id, the run goes on next turn
         if self.refuses_long_type(cmd, timing, assessment):
             return  # too long for Windows Drive: no command id, the model splits it next turn
+        if self.refuses_retyping(cmd, timing, assessment):
+            return  # may already be there: no command id, the model looks again
         if not s.local:
             self.executor.held.keys = list(s.state.get("held", []))
         s.serial += 1
@@ -646,6 +648,28 @@ class SessionBrain(Brain):
             self.feedback.append(why)
         else:
             self.killswitch.trigger("command failed or denied: type (too long for Windows Drive)")
+        return True
+
+    def refuses_retyping(self, cmd, timing, assessment) -> bool:
+        """The one more try after a refused done never types a text twice."""
+        if not self.types_again(cmd):
+            return False
+        self._not_run(cmd)
+        if assessment is not None:
+            assessment.cancel()
+        timing.dispatched_t = self.clock.now()
+        timing.extra["verdict"] = "deny"
+        self.confirmed.append(f"type ({len(cmd.args['text'])} characters) (refused: already typed in this task)")
+        self._log("typed_again", chars=len(cmd.args["text"]))
+        self._finish_timing(timing)
+        self._done_summary = None
+        self._refused_turn = True
+        self.interrupt("command rejected")
+        self.feedback.append(
+            "That text was already typed in this task and may be there without showing, so it was not typed again. "
+            "Look at the newest screenshot: if the text is there, go on or write done; if it must be typed again, "
+            "select what the field holds first."
+        )
         return True
 
     async def report(self, timing):

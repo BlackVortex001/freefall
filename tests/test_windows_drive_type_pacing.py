@@ -16,7 +16,7 @@ from freefall.server.dispatch import WINDOWS_DRIVE_TYPE_CHARS, type_too_long
 from freefall.server.session import Session
 from freefall.types import Frame
 
-from brain_host import as_brain_host
+from brain_host import as_brain_host, with_pictures
 
 ROOT = Path(__file__).resolve().parents[1]
 KEYS_RS = ROOT / "clients/windows/src/keys.rs"
@@ -94,7 +94,7 @@ def _run(s, script, task="fill the form"):
         s.emit, s.request = emit, request
         try:
             brain = s.brain(model=FakeProvider(script=script))
-            result = await brain.run(task)
+            result = await with_pictures(s, brain.run(task))
             return result, brain
         finally:
             await s.close()

@@ -239,6 +239,8 @@ def failure_message(result) -> str:
         # The repeat guard's reason quotes the repeated lines, which can hold
         # text the model typed: never echoed to the overlay, History or log.
         text = "Stopped: the same actions kept repeating without progress"
+    elif result.status in ("partial", "unverified") and (result.seen or result.missing or result.unclear):
+        text = failure_note(result, "")
     elif result.status == "stopped":
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:
@@ -256,10 +258,42 @@ def acting_code(exc: AgentActing) -> str:
 def failure_note(result, message: str) -> str:
     """The History note of a failed task. An unverified run keeps the
     model's claim, marked as unverified so it never reads as a success."""
-    if result.status == "unverified" and result.summary:
-        claim = " ".join(redact(result.summary).split())
-        return f"Not verified: {claim}"[:300]
-    return message
+    if result.status not in ("unverified", "partial"):
+        return message
+
+    def plain(*parts):
+        return " ".join(redact("; ".join(parts)).split())
+
+    # What was not seen goes last and is never cut: it is what the person must look at.
+    left = "".join(
+        f" {label}: {plain(*parts)[:120]}."
+        for label, parts in (("Not on screen", result.missing), ("Could not be checked", result.unclear))
+        if parts
+    )
+    if result.status == "partial":
+        return f"Partly done: {plain(*result.seen)[: 280 - len(left)]}.{left}"
+    if not result.summary:
+        return message
+    claim = plain(result.summary)
+    return f"Not verified: {claim[: 280 - len(left)].rstrip('.')}.{left}" if left else f"Not verified: {claim}"[:300]
+
+
+# The last line a stopped task sent, in words: never its text.
+STEPS = {
+    "type": "typed text",
+    "el_type": "typed text",
+    "press": "pressed a key",
+    "open": "opened an app or a page",
+    "scroll": "scrolled",
+    "drag": "dragged",
+    "copy": "copied a picture",
+}
+
+
+def stop_note(b) -> str:
+    """How far a task the person stopped had come."""
+    verb = getattr(b, "last_sent", "")
+    return f"Stopped. Last step sent: {STEPS.get(verb, 'clicked')}" if verb else "Stopped before any action"
 
 
 # How long stop waits for cancelled Live tools to send their "stopped" reply.
@@ -385,6 +419,7 @@ class Session:
         self._history = []  # (brain clock, mode, request, result, from_user)
         self.guide_history = []  # Guide mode: (question, what was said and shown), oldest first
         self.planning = None  # the Brain of the running task, for draw.event feedback and pauses
+        self.last_brain = None  # the newest task's: what it did last, once planning is over
         # A client with the `steer` capability pauses the running task instead
         # of ending it, and corrects it with the next request.
         self.paused = False
@@ -1038,6 +1073,13 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
+        # The offline checker never looks at the screen. The planner's own model,
+        # which gets these pictures anyway, then says whether a task is done.
+        verifier = None
+        looks = planning and not (self.local or guide or sink.scripted or self.mode == "dry-run")
+        if looks and getattr(decision, "name", "local") == "local":
+            with suppress(Exception):  # none: the task ends "not verified"
+                verifier = get_decider(f"structured:{provider or cfg.provider}", cfg)
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -1051,10 +1093,12 @@ class Session:
             elements=self.elements if self.target_app and not self.local else None,
             app_notes=AppNotes.in_data_dir(cfg.data_dir) if self.app_notes and getattr(cfg, "data_dir", "") else None,
             telemetry=self.telemetry,
+            verifier=verifier,
             frames_held=lambda: self.frames_held,
             frame_ready=lambda f: self.frame_hold(f) is None and (self.fresh_after is None or f.t > self.fresh_after),
             config=BrainConfig(
                 dry_run=self.mode == "dry-run",
+                verify_done=not sink.scripted,  # a script looks at nothing, and nothing looks at it
                 max_turns=cfg.turns_for(self.mode),
                 max_seconds=cfg.max_seconds,
                 max_tokens=cfg.max_tokens,
@@ -1331,6 +1375,8 @@ class Session:
         if self.stopping or self.job is not asyncio.current_task() or self.current != t.id:
             return
         self.stopped.add(t.id)
+        if self.last_brain is not None:
+            self.tasks.note(stop_note(self.last_brain), t.id)
         self.tasks.done(t.id)
         self.current = None
         with suppress(Exception):  # a disconnected client must not mask cancellation
@@ -1343,7 +1389,7 @@ class Session:
             await self.publish_tasks()
             await self.label("Thinking")
             async with asyncio.timeout(self.cfg.max_seconds) as self.limit:
-                self.planning = b
+                self.planning = self.last_brain = b
                 b.wait_resumed = self.wait_resumed
                 if self.live is not None:
                     await self.live.hold_for_speech()
@@ -1357,7 +1403,7 @@ class Session:
                             if self.guard_tripped() or self.stopping:
                                 raise ValueError("capture stopped")
                             hint = routines.handoff(b, routine)
-                            b = self.planning = self.brain(planning=True)
+                            b = self.planning = self.last_brain = self.brain(planning=True)
                             b.hints.append(hint)
                             b.private_hints.append(hint)
                             result = await b.run(routine.request)
@@ -1800,6 +1846,7 @@ class Session:
 
     async def stop(self, notify=True):
         self.stopping = True
+        planned = self.planning  # gone once the job is cancelled
         try:
             cancelled = []
             tools = []
@@ -1826,6 +1873,8 @@ class Session:
             await asyncio.gather(*waits)
             if self.current:
                 self.stopped.add(self.current)
+                if planned is not None:
+                    self.tasks.note(stop_note(planned), self.current)
                 self.tasks.done(self.current)
                 self.current = None
         finally:

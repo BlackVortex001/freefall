@@ -12,6 +12,7 @@ No TCP, model or OS input: real WebSocket frames against a fake planner.
 
 import asyncio
 import time
+from contextlib import suppress
 from io import BytesIO
 
 from PIL import Image
@@ -26,6 +27,7 @@ from freefall.types import Frame
 from test_server import client, send, until
 
 TIMEOUT = 1.5
+LATE = TIMEOUT + 0.5
 
 
 def jpeg(color):
@@ -89,6 +91,11 @@ def run_click(monkeypatch, before_ack, after_ack, after_done=()):
                 await asyncio.sleep(0.05)  # the done's ack lands and _settle starts polling
             for f in after_done:
                 await frame(ws, *f)
+            with suppress(TimeoutError):  # a frame that shows the click ends the task here
+                async with asyncio.timeout(LATE):
+                    await until(ws, "task.updated", state="done")
+                    return time.monotonic() - acked
+            await frame(ws, 30, 4.0, "black", 3.9)
             await until(ws, "task.updated", state="done")
             return time.monotonic() - acked
 
