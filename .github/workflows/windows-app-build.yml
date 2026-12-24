@@ -82,6 +82,37 @@ jobs:
           path: shots
           if-no-files-found: error
           retention-days: 14
+  # The real capture, UI Automation and hooks on a desktop, as ci.yml does.
+  e2e:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[shots]')
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      FREEFALL_WINDOWS_E2E: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: End to end tests, one process each
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          rustup default "$RUST_TOOLCHAIN"
+          python -m pip install --quiet -e .
+          FREEFALL_PYTHON="$(python -c 'import sys; print(sys.executable)')"
+          export FREEFALL_PYTHON
+          e2e() { cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --test e2e_windows -- "$@"; }
+          tests=$(e2e --list --format terse | sed -n 's/: test$//p')
+          [ -n "$tests" ] || { echo "no e2e tests listed"; exit 1; }
+          failed=""
+          for t in $tests; do
+            echo "== $t"
+            e2e --exact "$t" --test-threads=1 --nocapture || failed="$failed $t"
+          done
+          [ -z "$failed" ] || { echo "failed:$failed"; exit 1; }
   msi:
     # One MSI per round: a push builds only when its last commit says [build].
     if: github.event_name == 'workflow_dispatch' || (contains(github.event.head_commit.message, '[build]') && !contains(github.event.head_commit.message, '[shots]'))
