@@ -307,6 +307,97 @@ fn private_background_session_types_and_presses_through_ui_automation() {
     assert!(frames.borrow().iter().all(|(o, _, _)| *o == Some(target)));
 }
 
+/// P1: a window over the private app shows in neither its picture nor its
+/// tree, and once the app is closed nothing at all is captured.
+#[test]
+fn a_window_over_the_private_app_is_never_captured() {
+    if !enabled() {
+        return;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, WINDOW_STYLE, WS_EX_NOACTIVATE,
+        WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
+    };
+    use windows::core::w;
+    const MARKER: &str = "marker-5c1e";
+    win::init().unwrap();
+    let fx = fixture();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let target = loop {
+        match win::find_target("freefall-fixture") {
+            Ok(t) => break t,
+            Err(e) if Instant::now() > deadline => panic!("{e}"),
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    };
+    let private = CaptureScope::Private {
+        display: 1,
+        binding: target,
+        name: "freefall-fixture".into(),
+    };
+    let grab = |b: &mut freefall_client_core::backend::Backends, scope: &CaptureScope| {
+        let bounds = b.capture.display_bounds(1).unwrap();
+        let plan = privacy::plan_capture(scope, bounds, &b.capture.windows()).unwrap();
+        (b.capture.grab(1, &plan).unwrap(), plan.region)
+    };
+    let mut own = win::backends(Some(target), true).unwrap();
+    let full = CaptureScope::FullScreen { display: 1 };
+    // The caret of the fixture blinks: both of its pictures are clean ones.
+    let mut clean = Vec::new();
+    for _ in 0..12 {
+        clean.push(grab(&mut own, &private).0.jpeg);
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    let before = grab(&mut own, &full).0.jpeg;
+
+    // A black window of this process, over the whole fixture. SS_BLACKRECT is 4.
+    // SAFETY: our own window, made, painted and destroyed on this thread.
+    let over = unsafe {
+        CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("marker-5c1e"),
+            WS_POPUP | WS_VISIBLE | WINDOW_STYLE(4),
+            100,
+            100,
+            500,
+            260,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    let paint = Instant::now();
+    while paint.elapsed() < Duration::from_millis(800) {
+        let mut m = MSG::default();
+        // SAFETY: this thread's own messages.
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+            unsafe { DispatchMessageW(&m) };
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let covered = grab(&mut own, &full).0.jpeg;
+    assert_ne!(before, covered, "the marker is on the screen, or this proves nothing");
+    let (f, region) = grab(&mut own, &private);
+    assert_eq!(f.owner, Some(target));
+    assert!(clean.contains(&f.jpeg), "the private picture changed under the marker");
+    let mut seen = Vec::new();
+    values(&own.ax.tree(target, region, [f.width, f.height]).unwrap(), &mut seen);
+    assert!(!seen.is_empty() && !seen.iter().any(|v| v.contains(MARKER)), "{seen:?}");
+
+    drop(fx); // the app ends, the marker stays
+    std::thread::sleep(Duration::from_millis(500));
+    let bounds = own.capture.display_bounds(1).unwrap();
+    assert!(
+        privacy::plan_capture(&private, bounds, &own.capture.windows()).is_err(),
+        "nothing is captured in place of a closed app"
+    );
+    // SAFETY: the window made above.
+    unsafe { DestroyWindow(over).unwrap() };
+}
+
 #[test]
 fn full_screen_capture_sends_the_primary_display() {
     if !enabled() {

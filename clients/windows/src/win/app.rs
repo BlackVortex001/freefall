@@ -1178,7 +1178,10 @@ fn live_ended(ui: &mut Ui, why: Option<String>) {
     if let Some(why) = why {
         append_history(ui.main, &why);
     }
-    append_history(ui.main, &format!("Live voice is off. It cost about ${usd:.2}."));
+    append_history(
+        ui.main,
+        &format!("Live voice is off. It cost about ${usd:.2}, without the model of your tasks."),
+    );
 }
 
 /// Take the chosen talk keys, or the next ones no other program has.

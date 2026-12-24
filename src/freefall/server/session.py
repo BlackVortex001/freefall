@@ -1384,7 +1384,7 @@ class Session:
             await self.publish_tasks()
 
     async def plan(self, b, t, routine=None):
-        candidate = None
+        candidate, began = None, self.clock.now()
         try:
             await self.publish_tasks()
             await self.label("Thinking")
@@ -1409,6 +1409,10 @@ class Session:
                             result = await b.run(routine.request)
                 finally:
                     self.planning = None
+            log(
+                f"task {t.id} {result.status} in {self.clock.now() - began:.1f} s: "
+                f"{result.turns} model turns, {result.commands} steps"
+            )
             if b.cfg.guide:
                 shown = "; ".join(b.confirmed)
                 self.guide_history.append((t.title[:300], shown[:600] or "(nothing)"))

@@ -447,6 +447,14 @@ class LiveAgent:
         ]
 
     async def close(self) -> None:
+        if not self.closed:
+            m, tokens = self.metrics, sum(vars(self.metrics.usage).values())
+            failed = sum(not c["ok"] for c in m.tool_calls)
+            self._say(
+                f"ended after {self.s.clock.now() - m.started_t:.0f} s: {m.audio_s:.0f} s of sound, "
+                f"{m.frames_sent} pictures, {len(m.tool_calls)} calls ({failed} failed), "
+                f"{m.interrupts} cuts, {len(m.errors)} errors, {tokens} tokens"
+            )
         self.closed = True
         self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
@@ -832,7 +840,7 @@ class LiveAgent:
     # ------------------------------------------------------------------- tools
     async def _tool(self, ev: LiveEvent, call: Call | None = None) -> None:
         CALL.set(call or Call(self.turn))
-        t0 = self.s.clock.now()
+        t0, seen = self.s.clock.now(), self.shown_t
         self.last_tool_t = t0
         handler = {
             "act": self.tool_act,
@@ -865,7 +873,9 @@ class LiveAgent:
         self.trace.append(
             {"t": round(t0, 3), "ms": round((done - t0) * 1000), "tool": ev.name, "args": ev.args, "result": result}
         )
-        self._say(f"{ev.name}: {'ok' if result.get('ok', True) else 'failed'} in {(done - t0) * 1000:.0f} ms")
+        # How old the screen was that the model chose this step on.
+        age = f", on a picture {(t0 - seen) * 1000:.0f} ms old" if seen > float("-inf") else ""
+        self._say(f"{ev.name}: {'ok' if result.get('ok', True) else 'failed'} in {(done - t0) * 1000:.0f} ms{age}")
         await self._reply(ev, result)
         spoke = any(why in str(result.get("error")) for why in (SPOKE, ON_HOLD, SUSPENDED))  # they know why
         if not result.get("ok", True) and not spoke and getattr(self.s, "platform", None) == "windows":

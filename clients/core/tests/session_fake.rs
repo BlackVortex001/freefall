@@ -343,6 +343,26 @@ fn private_capture_stops_for_good_when_the_pid_is_reused() {
 }
 
 #[test]
+fn private_mode_sends_nothing_once_the_target_has_no_window() {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None); // the app is closed: no window of it
+    let mut cfg = ClientConfig::new("freefall-test/0.1");
+    cfg.scope = CaptureScope::Private {
+        display: 1,
+        binding: APP,
+        name: "FixtureApp".into(),
+    };
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    c.start(Duration::from_secs(1)).unwrap();
+    brain.expect("session.create");
+    assert!(!c.capture_once().unwrap());
+    assert!(brain.idle(), "no picture, not even of the full screen");
+    assert_eq!((*h.grabs.borrow(), h.ax_reads.borrow().len()), (0, 0));
+}
+
+#[test]
 fn escape_twice_nacks_and_stops_every_later_command() {
     let (mut c, mut brain, h) = session(Mode::Background, true);
     c.capture_once().unwrap();

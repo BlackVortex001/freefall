@@ -4,6 +4,7 @@ import array
 import asyncio
 import base64
 import json
+import re
 import math
 from io import BytesIO
 from types import SimpleNamespace
@@ -714,6 +715,25 @@ def test_a_failed_live_step_is_told_on_windows_without_its_text(capsys):
     assert asyncio.run(run("macos", failed)) == []
     log = capsys.readouterr().err  # the app keeps it in its log
     assert "live: act: failed in " in log and "live: act: ok in " in log and "secret" not in log
+
+
+def test_the_log_measures_a_live_session_without_what_was_said_or_typed(capsys):
+    async def run():
+        s, _ = local_session()
+        s.live_act = AsyncMock(return_value=['type "my secret" (error: stale_target)'])
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        agent.shown_t = s.clock.now() - 0.8
+        await agent._tool(LiveEvent("tool_call", call_id="c", name="act", args={"lines": ['type "my secret"']}))
+        agent.metrics.audio_s, agent.metrics.frames_sent = 12.0, 7
+        await agent.close()
+        await agent.close()
+
+    asyncio.run(run())
+    log = capsys.readouterr().err
+    age = re.search(r"on a picture (\d+) ms old", log)
+    assert age and 800 <= int(age[1]) < 2000
+    assert log.count("live: ended after ") == 1
+    assert "12 s of sound, 7 pictures, 1 calls (1 failed)" in log and "secret" not in log
 
 
 def test_live_agent_end_to_end_with_fake_backend():

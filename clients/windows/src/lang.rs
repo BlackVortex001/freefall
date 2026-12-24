@@ -166,6 +166,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Esc twice stops", "Échap deux fois arrête"),
     ("mic on", "micro ouvert"),
     ("mic off", "micro coupé"),
+    ("screen shared", "écran partagé"),
     ("Live: connecting…", "Live : connexion…"),
     ("Live: speak when you want", "Live : parlez quand vous voulez"),
     ("Live is on: just speak", "Live est actif : parlez"),
@@ -459,8 +460,8 @@ const TABLE: &[(&str, &str)] = &[
         "Live terminé : 2 minutes de silence.",
     ),
     (
-        "Live voice is off. It cost about ${}.",
-        "La voix Live est arrêtée. Elle a coûté environ {} $.",
+        "Live voice is off. It cost about ${}, without the model of your tasks.",
+        "La voix Live est arrêtée. Elle a coûté environ {} $, sans le modèle de vos tâches.",
     ),
     ("Live: OpenAI said {}", "Live : OpenAI a répondu {}"),
     (
@@ -664,6 +665,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Open {}", "Ouvrir {}"),
     ("mic on · {}", "micro ouvert · {t}"),
     ("mic off · {}", "micro coupé · {t}"),
+    ("screen shared · {}", "écran partagé · {t}"),
     ("{} · Esc twice stops", "{t} · Échap deux fois arrête"),
 ];
 
@@ -694,7 +696,7 @@ mod tests {
             ),
             ("Error: No speech heard", "Erreur : Aucune parole entendue"),
             ("mic on · Esc twice stops", "micro ouvert · Échap deux fois arrête"),
-            ("mic on · $0.12", "micro ouvert · $0.12"),
+            ("mic off · screen shared · $0.12", "micro coupé · écran partagé · $0.12"),
             ("Open https://a.b/?x={t}&y={}", "Ouvrir https://a.b/?x={t}&y={}"),
             ("something new", "something new"),
         ] {
