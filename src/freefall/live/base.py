@@ -35,7 +35,7 @@ CACHED: dict[str, dict[str, float]] = {"gpt-realtime-2.1": dict(in_text=0.40, in
 # gemini-live-duplex-1 is $0.09 audio + $0.015 for 1 fps video.
 PER_MINUTE: dict[str, float] = {"gemini-live-duplex-1": 0.105}
 DECISIONS_PER_M_INPUT = 0.10  # OpenAI Decisions API, output free
-STT_PER_MIN = {"gpt-4o-mini-transcribe": 0.003, "gpt-4o-transcribe": 0.006}
+STT_PER_MIN = {"gpt-transcribe": 0.0045, "gpt-4o-mini-transcribe": 0.003, "gpt-4o-transcribe": 0.006}
 
 
 @dataclass

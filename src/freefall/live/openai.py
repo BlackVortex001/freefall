@@ -64,7 +64,7 @@ class OpenAIRealtimeBackend:
         base_url: str = "https://api.openai.com/v1",
         silence_ms: int = 300,
         speak: bool = False,
-        transcribe: str | None = "gpt-4o-mini-transcribe",
+        transcribe: str | None = "gpt-transcribe",
         language: str = "",
     ):
         if not api_key:
@@ -96,6 +96,8 @@ class OpenAIRealtimeBackend:
     def session_update(self, system: str, tools: Sequence[ToolSpec]) -> dict:
         audio_in: dict[str, Any] = {
             "format": {"type": "audio/pcm", "rate": 24000},
+            # For a laptop's own microphone; the model hears the filtered sound too.
+            "noise_reduction": {"type": "far_field"},
             "turn_detection": {
                 "type": "server_vad",
                 "silence_duration_ms": self.silence_ms,
@@ -106,7 +108,11 @@ class OpenAIRealtimeBackend:
         if self.transcribe:
             audio_in["transcription"] = {"model": self.transcribe}
             if self.language:
-                audio_in["transcription"]["language"] = self.language
+                audio_in["transcription"] |= (
+                    {"languages": [self.language]}  # it refuses `language`
+                    if self.transcribe.startswith("gpt-transcribe")
+                    else {"language": self.language}
+                )
         session: dict[str, Any] = {
             "type": "realtime",
             "instructions": system,
