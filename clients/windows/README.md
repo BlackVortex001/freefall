@@ -86,7 +86,8 @@ menu-bar popover:
 - **Confirmations.** When the brain asks before a send, delete, payment or
   password, the pill asks and counts down (15 s). Now
   does it; Cancel, Stop or the end of the countdown does not. For Return where
-  the focused element is the reason (a cell of a sheet), Allow for this task
+  the focused element is the reason (a cell of a sheet, in Excel, Calculator,
+  Word or Notepad), Allow for this task
   also answers yes to that same question until the task ends or Stop, in Drive
   and only while the same window (and title) is in front; links, named
   buttons (Send, Delete) and typed text are asked every time. The question is
@@ -114,7 +115,7 @@ menu-bar popover:
   talks to `openai-realtime:gpt-realtime-2.1` until End Live. It needs a saved
   OpenAI key, whatever the task model is, and asks every time: the microphone
   and the screen go to OpenAI all the time, billed to that key. The pill stays
-  on the screen with "mic on" and the cost so far (`live.usage`; tasks handed
+  on the screen with "mic on" (or "mic off"), "screen shared" and the cost so far (`live.usage`; tasks handed
   to the planner are not in it). It answers in writing. It ends with End Live,
   Stop, Esc twice, a change of mode or settings, after 2 minutes of silence,
   once the cost it was told reaches $1, or at the daily limit in Settings

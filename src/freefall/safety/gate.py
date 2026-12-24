@@ -74,7 +74,7 @@ from ..commands import (
 )
 from ..decide import base as q
 from ..decide.base import Answer, Decider, MalformedDecision
-from ..decide.local import BACKS_OUT, DECLINES, SAVE_QUESTION, LocalDecider, normalize, readings, risky
+from ..decide.local import BACKS_OUT, KEEPS, SAVE_QUESTION, SAYS_YES, UNSAVED, LocalDecider, normalize, readings, risky
 from ..platforms import resolve_platform
 from ..types import Frame
 from .terminal import ask_line
@@ -1856,6 +1856,24 @@ def risk_answer(answers, name: str) -> Answer | None:
     return None
 
 
+def drops_changes(el: dict) -> bool:
+    """A button that answers "Save changes?" without saving or going back."""
+    dialog, name = element_dialog(el), element_name(el)
+    if "button" not in str(el.get("role") or "").lower() or not SAVE_QUESTION.search(dialog):
+        return False
+    # Yes to "Save changes?" saves; to "Unsaved changes. Leave?" it drops them.
+    return not (KEEPS.match(name) or (SAYS_YES.match(name) and not UNSAVED.search(dialog)))
+
+
+def answers_by_letter(cmd: Command) -> bool:
+    """One letter, alone or with Alt: in a dialog it can press a button (N for No)."""
+    if cmd.verb == "type":
+        return len(cmd.args["text"].strip()) == 1
+    keys = cmd.args["keys"] if cmd.verb == "press" else [cmd.args.get("key")] if cmd.verb == "hold" else []
+    letters = {_unside(str(k)) for k in keys} - {"option", "shift"}
+    return len(letters) == 1 and len(next(iter(letters))) == 1
+
+
 class SafetyGate:
     def __init__(
         self,
@@ -2070,8 +2088,7 @@ class SafetyGate:
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
             name = element_name(el)
-            drops = SAVE_QUESTION.search(dialog or "") and DECLINES.match(name)
-            if dialog and (drops or (risky(dialog) and not BACKS_OUT.match(name))):
+            if dialog and (drops_changes(el) or (risky(dialog) and not BACKS_OUT.match(name))):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
 

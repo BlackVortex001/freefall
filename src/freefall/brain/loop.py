@@ -49,6 +49,8 @@ from ..providers.base import Message, Provider, ProviderError, blip_delay, next_
 from ..redact import error_text
 from ..decide.local import risky
 from ..safety.gate import (
+    answers_by_letter,
+    drops_changes,
     AX_FOCUS_FAILED,
     CHORD_MODIFIERS,
     FOCUS_KEYS,
@@ -980,6 +982,8 @@ class Brain:
             out.append(self._hit(*self._pointer_at))
         elif focus_key or (v == "type" and any(c in a["text"] for c in " \n\r")):
             out += self._focused()
+        if self.table is not None and answers_by_letter(cmd):
+            out += [el for el in self.table.elements.values() if drops_changes(el)]
         targets = [e for e in out if e]
         # Planned state after this line.
         if v in ("move", "click", "double", "scroll") and "x" in a:

@@ -210,6 +210,8 @@ def test_recoverable_table_and_prompts():
         assert recoverable("no_target_app", mode) is None
     # An app name the Start menu does not know: nothing ran, so another name may be tried.
     assert recoverable('bad_command: no Start menu app is named "xam"', "drive")
+    assert recoverable("bad_command: cannot tell whether this is a password field, so nothing was typed", "drive")
+    assert recoverable("bad_command: Tab did not move the focus; 4 of 7 characters were typed", "drive")
     assert recoverable('bad_command: several Start menu apps match "note": A, B; open one by its full name', "drive")
     assert recoverable("bad_command: unknown key", "drive") is None
     for error in ("stale_target", "open_failed", "", None, "deny"):

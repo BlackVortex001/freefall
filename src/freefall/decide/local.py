@@ -26,7 +26,7 @@ RISKY = re.compile(
     r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
     r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
     r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|"
-    r"discard(?:s|ing)?|(?:don['’]?t|do\s+not)\s+save|"
+    r"discard(?:s|ing)?|(?:don['’]?t|do\s+not)\s+save|without\s+saving|"
     r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
     r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
@@ -44,13 +44,19 @@ BACKS_OUT = re.compile(
     r"取消|关闭|關閉|否|キャンセル|閉じる|いいえ|취소|닫기|아니요|아니오)$",
     re.I,
 )
-# "Save changes?" answered No drops them: that button asks, whatever its name says.
+# Any answer to "Save changes?" that neither saves nor goes back drops them, whatever its name says.
 SAVE_QUESTION = re.compile(
     r"\b(sav(?:e|ing)|enregistre[rz]?|sauvegarder)\b.*\b(changes?|modifications?|changements?)\b|"
     r"\bunsaved\b|\bnon enregistrée?s?\b",
     re.I | re.S,
 )
-DECLINES = re.compile(r"^(&?no|&?non|don['’]?t\b.*|ne pas\b.*)$", re.I)
+UNSAVED = re.compile(r"\bunsaved\b|\bnon enregistrée?s?\b", re.I)
+SAYS_YES = re.compile(r"^&?(yes|oui)$", re.I)
+KEEPS = re.compile(
+    r"^&?(save|cancel|keep|go back|continue editing|enregistrer|sauvegarder|annuler|garder|conserver|retour)\b"
+    r"(?!.*\b(without|sans)\b)",
+    re.I,
+)
 MILD = re.compile(r"\b(save|download|install|accept|allow|share|invite|reply|forward|close|quit)\b", re.I)
 IMPERATIVE = re.compile(
     r"\b(open|search|click|go to|find|show|type|scroll|close|play|send|write|move|start|stop|"
@@ -71,7 +77,7 @@ _RISKY_WORDS = (
     "transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|"
     "désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|"
     "supprimant|suppression|payez|payant|paiements|achetez|achat|effacez|publiez|soumettez|mots de passe|"
-    "connectez-vous|désabonnez-vous|ne pas enregistrer|vider la corbeille|"
+    "connectez-vous|désabonnez-vous|ne pas enregistrer|sans enregistrer|vider la corbeille|"
     "(?:ignorer|abandonner|annuler) (?:les |vos |mes )?modifications|"  # fr
     "sende|senden|schick|schicke|schicken|lösche|löschen|kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|"
     "veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|"

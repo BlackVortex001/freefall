@@ -834,7 +834,10 @@ impl<T: Transport> Client<T> {
                     return Err(format!("{SUSPENDED}; {so_far}"));
                 }
                 let now = self.field(target);
-                if now.window != field.window || (now.secret != Secret::No && now != *field) {
+                // Ordinary fields can change identity as they fill (a cell, an
+                // address bar); a yes for a password covers that field only.
+                let secret = now.secret != Secret::No || field.secret != Secret::No;
+                if now.window != field.window || (secret && now != *field) {
                     return Err(format!("bad_command: the focus moved while typing; {so_far}"));
                 }
             }
@@ -884,6 +887,14 @@ impl<T: Transport> Client<T> {
             }),
         };
         self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// Whether a one-line text field has focus, as far as the system says.
+    fn one_line_field(&mut self) -> bool {
+        self.b.input.read_focus().is_some_and(|read| {
+            let role = read.recv_timeout(Duration::from_millis(500));
+            role.is_ok_and(|r| r.as_deref() == Some("field"))
+        })
     }
 
     /// The brain may have let a space through because of the last report. When
@@ -1065,6 +1076,7 @@ impl<T: Transport> Client<T> {
         let mut done = Ok(json!({ "via": "noop" }));
         let mut field = self.field(target);
         let mut looks = 0;
+        let mut tabbed = false;
         let (mut typed, total) = (0, text.chars().count());
         for part in text.split_inclusive(['\t', '\n']) {
             if part != "\t" && part != "\n" {
@@ -1074,9 +1086,23 @@ impl<T: Transport> Client<T> {
                     field = self.field(target);
                     looks -= 1;
                 }
-                self.may_type(&field, target)?;
+                // In a document a Tab is text; a one-line field it leaves.
+                if tabbed && field == before && !before.id.is_empty() && self.one_line_field() {
+                    return Err(format!(
+                        "bad_command: Tab did not move the focus; {typed} of {total} characters were typed"
+                    ));
+                }
+                self.may_type(&field, target).map_err(|e| {
+                    let so_far = format!("only {typed} of {total} characters were typed");
+                    if typed > 0 {
+                        e.replace("nothing was typed", &so_far)
+                    } else {
+                        e
+                    }
+                })?;
             }
-            looks = if part.ends_with('\t') { 3 } else { 1 };
+            tabbed = part.ends_with('\t');
+            looks = if tabbed { 3 } else { 1 };
             done = Ok(self.type_part(c, part, &mapping, &field, &mut typed, total)?);
         }
         done

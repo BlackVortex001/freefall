@@ -621,7 +621,8 @@ const TASK_FAILED: [&str; 8] = [
 /// A task that did not end as done: not verified, partly done, blocked or
 /// stopped, from the brain's last note about it.
 fn how_it_ended(t: &freefall_client_core::protocol::TaskUpdated) -> String {
-    let note = t.notes.last().map_or("", String::as_str);
+    let last = t.notes.as_array().map_or(Some(&t.notes), |all| all.last());
+    let note = last.and_then(|n| n.as_str()).unwrap_or_default();
     let said = [
         "Not verified: ",
         "Partly done: ",
@@ -850,6 +851,9 @@ pub fn logged(m: &ToUi) -> Option<(&'static str, String)> {
     match m {
         ToUi::Status(s) => app(format!("status: {s}")),
         ToUi::Line(s) | ToUi::Note(s) if s.is_empty() => None,
+        // What was looked for on the screen can quote what was typed.
+        ToUi::Line(s) if s.starts_with("Not verified: ") => app("Not verified".into()),
+        ToUi::Line(s) if s.starts_with("Partly done: ") => app("Partly done".into()),
         ToUi::Line(s) | ToUi::Note(s) => app(s.clone()),
         ToUi::MicOn => Some(("voice", "the microphone records".into())),
         ToUi::Halted(why) => app(format!("halted: {why}")),
@@ -998,6 +1002,8 @@ mod tests {
             reply,
         };
         assert_eq!(logged(&ask).unwrap().1, "asks (9 s): type");
+        let end = ToUi::Line("Partly done: typed my secret. Not on screen: b.".into());
+        assert_eq!(logged(&end).unwrap().1, "Partly done");
     }
 
     #[test]
@@ -1074,7 +1080,7 @@ mod tests {
                 task_id: serde_json::json!(1),
                 state: state.into(),
                 title: "Search".into(),
-                notes: vec![],
+                notes: serde_json::json!([]),
             })
         };
         assert!(matches!(describe(&task("done")), Some(ToUi::Line(s)) if s == "Done: Search"));

@@ -398,6 +398,12 @@ NAME_HINT = (
     "the Start menu has no single app with that name. Use its full name, in the language of this computer, "
     "or do the job another way."
 )
+# The Windows app could not tell where the text would go (clients/core/src/session.rs).
+FIELD_REFUSED = ("bad_command: cannot tell whether this is a password field", "bad_command: Tab did not move the focus")
+FIELD_HINT = (
+    "look at which field has focus and at what it already holds, click the right one, and type only what is "
+    "missing. If it stays refused, ask the user to type it."
+)
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 FOCUS_WAIT_S = 2.5  # a direct line waits at most this long for that report
@@ -416,6 +422,8 @@ def recoverable(error, mode):
         return None
     if error.startswith(NAME_REFUSED):
         return NAME_HINT  # nothing ran and nothing moved: safe in Drive too
+    if error.startswith(FIELD_REFUSED):
+        return FIELD_HINT  # looked at before a key went out: safe in Drive too
     if mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())

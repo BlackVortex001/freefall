@@ -87,11 +87,13 @@ def test_a_missing_formula_is_a_partial_result_after_one_more_try(monkeypatch):
     assert note.startswith("Partly done: A1 to A3 show 10, 20, 30") and "A4 shows the sum 60" in note
 
 
-def test_an_unclear_result_is_said_and_never_repeated(monkeypatch):
+def test_an_unclear_result_is_said_and_never_repeated(monkeypatch, capsys):
     rig = rig_with(monkeypatch, [EXPECT + 'click 12 20\ndone "the numbers are in"\n'], Eyes([YES, YES, UNSURE]))
     end = run(rig)
     assert end["state"] == "stopped" and len(rig.prompts) == 1 and rig.errors[-1]["code"] == "unverified"
     assert end["notes"][-1].startswith("Not verified: the numbers are in") and "A4 shows the sum 60" in end["notes"][-1]
+    # What was looked for can quote typed text: the log and the error leave it out.
+    assert "the numbers are in" not in capsys.readouterr().err + rig.errors[-1]["message"]
 
 
 @pytest.mark.parametrize("eyes", [None, Eyes(RuntimeError("503"))], ids=["none", "unavailable"])

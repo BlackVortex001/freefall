@@ -19,8 +19,21 @@ ENDS = ("done", "stopped")
 
 def measure(lines) -> dict[str, list[float]]:
     """Milliseconds by measure; "failed" holds one entry per task not done."""
-    out = {k: [] for k in ("shown", "typed: first step", "spoken: first step", "task", "stop", "picture age", "failed")}
+    out = {
+        k: []
+        for k in (
+            "shown",
+            "typed: first step",
+            "held: first step",
+            "spoken: first step",
+            "task",
+            "stop",
+            "picture age",
+            "failed",
+        )
+    }
     asked = shown = spoken = stop = None
+    first = ""
     stepped = False
     for line in lines:
         if not (m := LINE.match(line)):
@@ -28,7 +41,9 @@ def measure(lines) -> dict[str, list[float]]:
         t, who, what = datetime.fromisoformat(m[1]).timestamp() * 1000, m[2], m[3]
         if who == "person":
             if what.startswith("asks: "):
-                asked, shown, stepped, spoken = t, t, False, None
+                asked, shown, stepped, spoken, first = t, t, False, None, "typed: first step"
+            elif what == "let go of the talk keys":
+                asked, shown, stepped, spoken, first = t, t, False, None, "held: first step"
             elif what == "stops":
                 stop = t
         elif who == "brain":
@@ -48,7 +63,7 @@ def measure(lines) -> dict[str, list[float]]:
                 out["spoken: first step"].append(t - spoken)
                 spoken = None
             elif asked is not None and not stepped:
-                out["typed: first step"].append(t - asked)
+                out[first].append(t - asked)
             stepped = True
         elif who == "task" and what.startswith(ENDS) and asked is not None:
             out["task"].append(t - asked)

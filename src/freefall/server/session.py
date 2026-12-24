@@ -240,7 +240,8 @@ def failure_message(result) -> str:
         # text the model typed: never echoed to the overlay, History or log.
         text = "Stopped: the same actions kept repeating without progress"
     elif result.status in ("partial", "unverified") and (result.seen or result.missing or result.unclear):
-        text = failure_note(result, "")
+        # What was looked for can quote typed text: in the note, never in the log.
+        text = "Task partly done" if result.status == "partial" else "Task ended without verification"
     elif result.status == "stopped":
         text = "Task stopped" + (f": {result.summary}" if result.summary and result.summary != "stopped" else "")
     else:

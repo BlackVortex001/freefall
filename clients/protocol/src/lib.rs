@@ -449,9 +449,9 @@ pub struct TaskUpdated {
     pub task_id: Value,
     pub state: String,
     pub title: String,
-    /// What was noted while it ran; the last one says how it ended.
+    /// What was noted while it ran, a list or one text; the last says how it ended.
     #[serde(default)]
-    pub notes: Vec<String>,
+    pub notes: Value,
 }
 
 /// A decoded brain event. Events this skeleton does not act on stay `Other`.

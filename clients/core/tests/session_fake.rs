@@ -956,6 +956,11 @@ fn field(secret: Secret, window: isize) -> Field {
     }
 }
 
+thread_local! {
+    /// The role of the text field with focus, for `typed`.
+    static FOCUS: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
 /// A Drive session that answers questions with `answer`, and what `fields`
 /// says has focus at each look. Gives: done, the text and keys posted, the
 /// questions asked, the error.
@@ -980,6 +985,7 @@ fn typed(answer: bool, fields: &[Field], line: &str) -> (bool, String, usize, St
     assert!(c.capture_once().unwrap());
     while !brain.idle() {}
     h.fields.borrow_mut().extend(fields.iter().cloned());
+    *h.focus.borrow_mut() = FOCUS.get().map(String::from);
     let r = command(&mut brain, &mut c, json!([cmd("c1", line)]));
     let text: String = h
         .posted
@@ -1785,6 +1791,38 @@ fn a_long_text_stops_when_another_window_comes_forward() {
     let (ok, text, _, error) = typed(true, &fields, &format!("type \"{}\"", "x".repeat(100)));
     assert_eq!((ok, text.len()), (false, 40));
     assert!(error.contains("40 of 100"), "{error}");
+}
+
+/// S2: a yes for a password field covers no other field, also in the middle of
+/// a long password, and in the same window.
+#[test]
+fn a_long_password_stops_when_an_ordinary_field_takes_focus() {
+    let secret = field(Secret::Yes, 1);
+    let plain = Field {
+        id: vec![2],
+        ..field(Secret::No, 1)
+    };
+    let fields = [secret.clone(), secret, plain];
+    let (ok, text, asked, error) = typed(true, &fields, &format!("type \"{}\"", "x".repeat(30)));
+    assert_eq!((ok, text.len(), asked), (false, 20, 1), "{error}");
+}
+
+/// A Tab that never left a one-line field: what comes next is not for it.
+/// In a document a Tab is text, and the field stays the same.
+#[test]
+fn text_after_a_tab_that_moved_nothing_is_not_typed_in_the_old_field() {
+    let here = vec![field(Secret::No, 1); 8];
+    for (role, all) in [("field", false), ("document", true)] {
+        FOCUS.set(Some(role));
+        let (ok, text, _, error) = typed(true, &here, r#"type "bob\tabc""#);
+        FOCUS.set(None);
+        assert_eq!(
+            (ok, text.as_str()),
+            (all, if all { "bob\tabc" } else { "bob\t" }),
+            "{role}"
+        );
+        assert!(all || error.contains("4 of 7"), "{error}");
+    }
 }
 
 /// The brain holds a task too, when the person speaks in Live: it shows as
