@@ -481,6 +481,15 @@ mod tests {
                 eprintln!("{:?} {w:?}", probe::title(w.hwnd));
             }
         };
+        // Goes on after a wrong count, to learn the rest from one run.
+        let wrong = std::cell::RefCell::new(Vec::new());
+        let same = |before: usize, what: &str| {
+            if shown() != before {
+                eprintln!("{} windows, not {before}: {what}", shown());
+                list();
+                wrong.borrow_mut().push(what.to_string());
+            }
+        };
         let wait = |what: &str, done: &dyn Fn() -> bool| {
             let end = Instant::now() + Duration::from_secs(15);
             while !done() {
@@ -494,17 +503,18 @@ mod tests {
         // SAFETY: a plain query.
         let front = || unsafe { GetForegroundWindow() }.0 as isize;
         // Without its welcome screen, which takes the place of every page.
-        std::process::Command::new(app_path("chrome.exe").unwrap())
+        let mut started = std::process::Command::new(app_path("chrome.exe").unwrap())
             .args(["--no-first-run", "--no-default-browser-check", "about:blank"])
             .spawn()
             .unwrap();
         wait("Chrome shows", &|| shown() > 0);
         std::thread::sleep(Duration::from_secs(2));
         let before = shown();
+        list();
         let chrome = OpenTarget::App("Google Chrome".into());
         open(&chrome).unwrap();
         std::thread::sleep(Duration::from_secs(2));
-        assert_eq!(shown(), before, "no second window");
+        same(before, "no second window");
         let link = OpenTarget::Link {
             url: "https://example.com/?q=celine+dion".into(),
             host: "example.com".into(),
@@ -513,7 +523,7 @@ mod tests {
         wait("the page itself is in front", &|| {
             probe::title(front()).contains("Example Domain")
         });
-        assert_eq!(shown(), before, "a tab, not a window");
+        same(before, "a tab, not a window");
         // Behind another app, then minimized, it comes back.
         let window = front();
         let mut other = std::process::Command::new("charmap.exe").spawn().unwrap();
@@ -541,11 +551,14 @@ mod tests {
         wait("Chrome is minimized", &small);
         open(&chrome).unwrap();
         wait("it came back", &|| !small() && front() == window);
-        assert_eq!(shown(), before);
+        same(before, "still one");
         let _ = other.kill();
+        let _ = other.wait();
         let _ = std::process::Command::new("taskkill")
             .args(["/IM", "chrome.exe", "/F"])
             .status();
+        let _ = started.wait();
+        assert_eq!(wrong.take(), Vec::<String>::new());
     }
 
     /// A program is started from where it really is, and cannot be swapped once checked.
