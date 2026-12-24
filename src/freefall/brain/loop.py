@@ -441,7 +441,8 @@ class Brain:
         self._judged: dict[str, float] = {}  # those results at the last look
         self._unproven = ""  # why the last done check gave no verdict
         self._done_refused = 0
-        self._typed: set[str] = set()  # texts sent in this run
+        # Texts sent in this run, with the spreadsheet cell of each (None: not known).
+        self._typed: dict[str, set[str | None]] = {}
         self._replaces = False  # the last line sent selected all: a text now replaces what is there
         self.last_sent: str = ""  # verb of the last line that acted
         self._verify_held: str | None = None  # why the last done check was not judged
@@ -1559,7 +1560,8 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if cmd.verb in ("type", "el_type"):
-                self._typed.add(cmd.args["text"])  # also a failed one: part of it may be there
+                # Also a failed one: part of it may be there.
+                self._typed.setdefault(cmd.args["text"], set()).add(res.cell)
             self._replaces = cmd.verb == "press" and set(cmd.args["keys"]) in SELECTS
             if res.error is None:
                 self.last_sent = cmd.verb
@@ -2398,8 +2400,18 @@ class Brain:
             and (self._done_refused > 0 or self._asked_results)
             and cmd.verb in ("type", "el_type")
             and cmd.args["text"] in self._typed
-            and not self._replaces
+            # In a spreadsheet a selection is not the text of the cell.
+            and (not self._replaces or bool(self._typed[cmd.args["text"]] - {None}))
         )
+
+    def cells_with(self, cmd: Command) -> list[str]:
+        """The cells this text already went into. Empty when one is not known,
+        or when the text moves on to other cells by itself."""
+        text = cmd.args["text"]
+        cells = self._typed.get(text, set())
+        if cmd.verb != "type" or None in cells or re.search(r"[\t\n].", text, re.S):
+            return []
+        return sorted(cells)
 
     def _sort_results(self, result: RunResult) -> None:
         for what, p in self._judged.items():

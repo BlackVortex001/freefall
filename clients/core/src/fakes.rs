@@ -111,6 +111,8 @@ pub struct FakeInput {
     pub fail_after: Rc<RefCell<Option<usize>>>,
     /// Answers to `field`, in order; then an ordinary field.
     pub fields: Rc<RefCell<VecDeque<Field>>>,
+    /// The spreadsheet cell text goes into.
+    pub cell: Rc<RefCell<Option<String>>>,
     /// The text field with keyboard focus, for `read_focus`.
     pub focus: Rc<RefCell<Option<String>>>,
     /// Every `open` that reached the backend.
@@ -125,6 +127,9 @@ impl Input for FakeInput {
     }
     fn field(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Field {
         self.fields.borrow_mut().pop_front().unwrap_or_default()
+    }
+    fn cell(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Option<String> {
+        self.cell.borrow().clone()
     }
     fn name(&self) -> &'static str {
         "fake"
@@ -208,6 +213,7 @@ pub struct FakeHandles {
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     pub fields: Rc<RefCell<VecDeque<Field>>>,
+    pub cell: Rc<RefCell<Option<String>>>,
     pub focus: Rc<RefCell<Option<String>>>,
     pub opened: Rc<RefCell<Vec<crate::open::OpenTarget>>>,
 }
@@ -239,6 +245,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
         fields: input.fields.clone(),
+        cell: input.cell.clone(),
         focus: input.focus.clone(),
         opened: input.opened.clone(),
     };

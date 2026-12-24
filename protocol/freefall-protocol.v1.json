@@ -441,6 +441,8 @@
                     "properties": {"table": {"type": "string"}, "n": {"type": "integer", "minimum": 1}}},
         "ax_only": {"description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
                     "type": "boolean"},
+        "not_cells": {"description": "Only with a `type` line whose text this task already typed: the spreadsheet cells it went into, as `observed.cell` named them. The client types it only when it can tell the current cell and that cell is not listed; otherwise it refuses with `bad_command: this text was already typed` and posts nothing.",
+                      "type": "array", "items": {"type": "string"}},
         "image": {"description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
                   "type": "object", "required": ["png"], "additionalProperties": false,
                   "properties": {"png": {"type": "string", "description": "base64 PNG"}, "width": {"type": "integer", "minimum": 1}, "height": {"type": "integer", "minimum": 1}}}

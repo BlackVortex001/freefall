@@ -408,6 +408,10 @@ pub struct WireCommand {
     pub target: Option<Target>,
     #[serde(default)]
     pub element: Option<ElementRef>,
+    /// `type` only: the spreadsheet cells this text already went into
+    /// (`observed.cell`). Typed only when the current cell is known and new.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_cells: Option<Vec<String>>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

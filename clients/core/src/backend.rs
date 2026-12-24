@@ -95,6 +95,12 @@ pub trait Input {
     fn field(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Field {
         Field::default()
     }
+    /// Which spreadsheet cell text typed now would start in: an opaque name,
+    /// the same for the same workbook, sheet and cell. None: no spreadsheet
+    /// in front, or it cannot tell (busy, a cell being edited).
+    fn cell(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Option<String> {
+        None
+    }
     /// `open` in Drive, after the person agreed to a link: a Start menu app
     /// or a checked link (`open::parse`). Returns the name of what opened.
     /// A client without a launcher keeps this refusal.

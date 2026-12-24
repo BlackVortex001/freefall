@@ -1001,6 +1001,35 @@ fn typed(answer: bool, fields: &[Field], line: &str) -> (bool, String, usize, St
     (r[0]["ok"] == json!(true), text, asked.get(), error)
 }
 
+/// A text this task already typed goes only into a cell known to be another.
+#[test]
+fn the_same_text_goes_only_into_another_known_cell() {
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    let mut sent = |cell: Option<&str>, not: &[&str]| {
+        *h.cell.borrow_mut() = cell.map(String::from);
+        let before = h.posted.borrow().len();
+        let mut cmd = json!({"cmd_id": "c", "line": "type \"10\"", "frame_seq": 1});
+        if !not.is_empty() {
+            cmd["not_cells"] = json!(not);
+        }
+        let r = command(&mut brain, &mut c, json!([cmd])).remove(0);
+        (
+            r["ok"] == json!(true),
+            r["observed"]["cell"].clone(),
+            h.posted.borrow().len() > before,
+        )
+    };
+    assert_eq!(sent(Some("a1"), &[]), (true, json!("a1"), true));
+    assert_eq!(sent(Some("a2"), &["a1"]), (true, json!("a2"), true));
+    // An arrow that moved nothing, a cell already filled, one nobody can read.
+    assert_eq!(sent(Some("a1"), &["a1"]), (false, json!(null), false));
+    assert_eq!(sent(Some("a1"), &["a1", "a2"]), (false, json!(null), false));
+    assert_eq!(sent(None, &["a1"]), (false, json!(null), false));
+    assert_eq!(sent(None, &[]), (true, json!(null), true), "outside a spreadsheet");
+}
+
 /// Text for a password field waits for a yes, also when a typed Tab leads there.
 #[test]
 fn a_password_field_asks_before_typing() {

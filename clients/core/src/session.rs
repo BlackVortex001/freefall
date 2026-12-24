@@ -1074,8 +1074,9 @@ impl<T: Transport> Client<T> {
         // A typed Tab or Return can move into a password field: each part is
         // looked at once the one before it has moved the focus, and a slow
         // Tab gets a little longer.
-        let mut done = Ok(json!({ "via": "noop" }));
+        let mut done = json!({ "via": "noop" });
         let mut field = self.field(target);
+        let cell = self.new_cell(c, target)?;
         let mut looks = 0;
         let mut tabbed = false;
         let (mut typed, total) = (0, text.chars().count());
@@ -1104,9 +1105,35 @@ impl<T: Transport> Client<T> {
             }
             tabbed = part.ends_with('\t');
             looks = if tabbed { 3 } else { 1 };
-            done = Ok(self.type_part(c, part, &mapping, &field, &mut typed, total)?);
+            done = self.type_part(c, part, &mapping, &field, &mut typed, total)?;
         }
-        done
+        if let Some(cell) = cell {
+            done["cell"] = cell.into();
+        }
+        Ok(done)
+    }
+
+    /// The spreadsheet cell the text goes into, if any. A text this task
+    /// already typed goes only into a cell known to be another one: an arrow
+    /// may have moved nothing. A busy spreadsheet is looked at again, briefly.
+    fn new_cell(&mut self, c: &WireCommand, target: Option<TargetBinding>) -> Result<Option<String>, String> {
+        let mut cell = self.b.input.cell(self.cfg.mode, target);
+        let Some(used) = &c.not_cells else {
+            return Ok(cell);
+        };
+        for _ in 0..2 {
+            if cell.is_some() {
+                break;
+            }
+            std::thread::sleep(FOCUS_SETTLE);
+            cell = self.b.input.cell(self.cfg.mode, target);
+        }
+        if cell.as_ref().is_none_or(|cell| used.contains(cell)) {
+            return Err(
+                "bad_command: this text was already typed, and the current cell is not known to be another".into(),
+            );
+        }
+        Ok(cell)
     }
 
     fn post(

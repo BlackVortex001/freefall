@@ -6,6 +6,7 @@
 //! on the target's window in Private mode; what the agent holds is tracked
 //! and released (`keys::drive`, `Input::release_all`).
 
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Duration;
@@ -48,6 +49,8 @@ pub struct WinInput {
     glide_ms: u64,
     /// Background: the control `field` looked at last, until the next post.
     looked_at: Option<isize>,
+    /// Names cells for this run only: a name tells nothing about the workbook.
+    cells: RandomState,
 }
 
 /// Field reads an app has not answered yet: past a few, no more are started.
@@ -449,6 +452,32 @@ impl Input for WinInput {
             },
             _ => unknown,
         }
+    }
+
+    fn cell(&mut self, mode: Mode, target: Option<TargetBinding>) -> Option<String> {
+        let window = match (mode, target) {
+            (Mode::Background, Some(t)) => focus_window(t).ok()?,
+            // SAFETY: a plain read.
+            _ => unsafe { GetForegroundWindow() },
+        };
+        let sheet = super::excel::sheet_window(window)?.0 as isize;
+        if READS.load(Ordering::Relaxed) >= 4 {
+            return None;
+        }
+        let (tx, read) = channel();
+        READS.fetch_add(1, Ordering::Relaxed);
+        // Its own thread, as in `field`.
+        std::thread::spawn(move || {
+            // SAFETY: this thread's own COM apartment, released below.
+            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok() {
+                let _ = tx.send(super::excel::active_cell(sheet));
+                // SAFETY: pairs the CoInitializeEx above; no COM object is left.
+                unsafe { CoUninitialize() };
+            }
+            READS.fetch_sub(1, Ordering::Relaxed);
+        });
+        let address = read.recv_timeout(FIELD_ANSWERS).ok()?.ok()?;
+        Some(format!("{:016x}", self.cells.hash_one((sheet, address))))
     }
 
     fn read_focus(&mut self) -> Option<FocusRead> {

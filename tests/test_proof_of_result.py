@@ -170,6 +170,67 @@ def test_the_same_text_is_not_typed_again_blindly(monkeypatch):
     assert [c for c in rig.commands if c.startswith("type")] == ['type "dido songs"']
 
 
+class Sheet:
+    """A spreadsheet client: it names the cell a text goes into, and refuses a
+    text already typed unless the current cell is known to be another."""
+
+    def __init__(self, rig, stuck=False, blind=False):
+        self.rig, self.row, self.stuck, self.blind = rig, 1, stuck, blind
+        self.cells, self.raw = {}, []
+        rig.on_command = self.run
+
+    async def run(self, c):
+        line, ok, observed = c["line"], True, {"via": "hid-events"}
+        self.raw.append(c)
+        if line == "press down" and not self.stuck:
+            self.row += 1
+        elif line == "press up":
+            self.row -= 1
+        elif line.startswith("type"):
+            cell = None if self.blind and self.cells else f"cell-{self.row}"
+            ok = "not_cells" not in c or (cell is not None and cell not in c["not_cells"])
+            if ok:
+                self.cells.setdefault(self.row, []).append(line)
+                observed["cell"] = cell
+        why = "" if ok else "bad_command: this text was already typed, and the current cell is not known to be another"
+        result = dict(cmd_id=c["cmd_id"], at=1, ok=ok, error=why, **({"observed": observed} if ok else {}))
+        await self.rig.send("computer.command.results", results=[result])
+        await self.rig.frame()
+        return True
+
+
+TEN = 'type "10"\n'
+
+
+@pytest.mark.parametrize(
+    "how, second, cells",
+    [
+        ({}, "press down\n" + TEN, {1: [TEN[:-1]], 2: [TEN[:-1]]}),
+        ({}, TEN, {1: [TEN[:-1]]}),
+        ({"stuck": True}, "press down\n" + TEN, {1: [TEN[:-1]]}),
+        ({"blind": True}, "press down\n" + TEN, {1: [TEN[:-1]]}),
+        ({}, "press down\npress up\n" + TEN, {1: [TEN[:-1]]}),
+        ({}, "press ctrl+a\n" + TEN, {1: [TEN[:-1]]}),
+    ],
+)
+def test_the_same_value_goes_only_into_another_known_cell(monkeypatch, how, second, cells):
+    done = 'done "10 and 10"\n'
+    turns = [SHOWN + TEN + done, second + done, done, done]
+    rig = rig_with(monkeypatch, turns, Eyes(NO, NO, YES))
+    sheet = Sheet(rig, **how)
+    run(rig)
+    assert sheet.cells == cells
+
+
+def test_a_text_that_fills_several_cells_is_never_typed_twice(monkeypatch):
+    many = 'type "10\\n20\\n"\n'
+    turns = [SHOWN + many + 'done "in"\n', "press down\n" + many + 'done "in"\n', 'done "in"\n']
+    rig = rig_with(monkeypatch, turns, Eyes(NO, NO, YES))
+    sheet = Sheet(rig)
+    run(rig)
+    assert [len(v) for v in sheet.cells.values()] == [1]
+
+
 def test_a_simulation_asks_no_checker(monkeypatch):
     eyes = Eyes(NO)
     rig = rig_with(monkeypatch, ['click 12 20\ndone "would click"\n'], eyes)

@@ -41,6 +41,7 @@ class ExecResult:
     opened_app: str | None = None
     # What an `open` opened, as the client reports it: app | folder | url | draft.
     opened_kind: str | None = None
+    cell: str | None = None  # the spreadsheet cell a text went into, as the client names it
 
 
 class Executor:

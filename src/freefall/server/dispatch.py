@@ -275,6 +275,7 @@ class WireSink(Executor):
         # The brain's stop check (SessionBrain sets it): asked again after the
         # last await before a line is posted.
         self.stopping = lambda: False
+        self.not_cells = []  # see SessionBrain.refuses_retyping
         self.releasing = lambda: False
 
     async def execute(self, cmd, frame):
@@ -308,6 +309,8 @@ class WireSink(Executor):
         )
         if point := target(cmd, frame):
             item["target"] = point
+        if cmd.verb == "type" and self.not_cells:
+            item["not_cells"] = self.not_cells
         if cmd.verb == "copy":
             # The picture is cut from the frame the model looked at, so it is
             # exactly what it asked for and nothing the client did not send.
@@ -363,6 +366,8 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
+        if cmd.verb == "type" and isinstance(observed, dict) and isinstance(cell := observed.get("cell"), str):
+            result.cell = cell
         if cmd.verb == "open" and isinstance(observed, dict) and observed.get("open") in OPEN_KINDS:
             result.opened_kind = observed["open"]
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
@@ -404,6 +409,12 @@ FIELD_HINT = (
     "look at which field has focus and at what it already holds, click the right one, and type only what is "
     "missing. If it stays refused, ask the user to type it."
 )
+# It was typed before and the current cell is not known to be another one.
+CELL_REFUSED = "bad_command: this text was already typed"
+CELL_HINT = (
+    "that text is already in a cell of this task, and the selected cell is that one or cannot be read. Look at "
+    "which cell is selected, press escape if one is being edited, go to the right cell and try once more."
+)
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 FOCUS_WAIT_S = 2.5  # a direct line waits at most this long for that report
@@ -424,6 +435,8 @@ def recoverable(error, mode):
         return NAME_HINT  # nothing ran and nothing moved: safe in Drive too
     if error.startswith(FIELD_REFUSED):
         return FIELD_HINT  # looked at before a key went out: safe in Drive too
+    if error.startswith(CELL_REFUSED):
+        return CELL_HINT  # looked at before a key went out: safe in Drive too
     if mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
@@ -660,7 +673,11 @@ class SessionBrain(Brain):
 
     def refuses_retyping(self, cmd, timing, assessment) -> bool:
         """The one more try after a refused done never types a text twice."""
+        self.executor.not_cells = []
         if not self.types_again(cmd):
+            return False
+        if cells := self.cells_with(cmd):
+            self.executor.not_cells = cells  # the client looks at the cell right before
             return False
         self._not_run(cmd)
         if assessment is not None:
