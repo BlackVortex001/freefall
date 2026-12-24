@@ -8,11 +8,11 @@
 
 | Élément | Valeur |
 |---|---|
-| SHA complet | À remplir après le build |
-| Exécution GitHub | À remplir après le build |
-| Tests de bout en bout du même SHA | À remplir après le build |
-| Version | À remplir après le build |
-| SHA-256 du MSI | À remplir après le build |
+| SHA complet | `ef92e6bc08d1bff0a0747fbe00de34da6d6ccb01` |
+| Exécution GitHub | [51683526139](https://github.com/BlackVortex001/freefall/actions/runs/51683526139) |
+| Tests de bout en bout du même SHA | 6 réussis sur 6, aucun ignoré |
+| Version | 0.3.66 |
+| SHA-256 du MSI | `6e70a8e5acb74087d6b5c25a8ecd06ea4c57b2a4a02101200e991d40225f7a37` |
 
 La CI écrit ces valeurs dans le résumé de l’exécution. Elle ne produit aucun MSI si un test de bout en bout manque, est ignoré ou échoue.
 
