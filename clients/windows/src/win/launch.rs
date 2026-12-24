@@ -96,6 +96,14 @@ fn run(target: &OpenTarget) -> Result<String, String> {
             })
         }
         OpenTarget::App(want) => {
+            // Asked for by its plain name, an open browser comes forward. Its
+            // shortcut may add options, and would open one more window; a
+            // shortcut with a name of its own (a profile's) still opens.
+            let browser = open::program_file(want).and_then(|file| winlist::browser(&file));
+            if let Some(b) = browser.filter(|b| window_of(b).is_some()) {
+                bring_forward(b, before);
+                return Ok(want.clone());
+            }
             let entries = start_menu();
             let (name, entry) = match open::pick(&entries, want) {
                 Ok(found) => found,
@@ -126,6 +134,9 @@ fn run(target: &OpenTarget) -> Result<String, String> {
                         // The shortcut itself, as a click in the Start menu: its
                         // own options and folder, which Freefall does not judge.
                         shell_open(&lnk.to_string_lossy(), None)?;
+                        if let Some(b) = winlist::browser(&exe.to_string_lossy()) {
+                            bring_forward(b, before);
+                        }
                     } else {
                         start(&exe, before)?;
                     }
@@ -511,6 +522,18 @@ mod tests {
         std::thread::sleep(Duration::from_secs(2));
         let before = shown();
         list();
+        for (name, entry) in start_menu() {
+            if let Entry::Shortcut(lnk) = &entry
+                && name.to_lowercase().contains("chrome")
+            {
+                // SAFETY: this thread's own apartment, for the shortcut reader.
+                let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+                eprintln!(
+                    "windows, not a window: {lnk:?} {:?}",
+                    plain_program(lnk).map(|p| (p.0, p.1))
+                );
+            }
+        }
         let chrome = OpenTarget::App("Google Chrome".into());
         open(&chrome).unwrap();
         std::thread::sleep(Duration::from_secs(2));

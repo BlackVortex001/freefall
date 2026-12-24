@@ -146,6 +146,7 @@ pub fn program_file(want: &str) -> Option<String> {
         .iter()
         .find_map(|maker| want.strip_prefix(maker))
         .unwrap_or(want);
+    let name = if name == "edge" { "msedge" } else { name };
     let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "-_+".contains(c));
     plain.then(|| format!("{name}.exe"))
 }
@@ -208,6 +209,7 @@ mod tests {
         for name in ["Google Chrome", "chrome", " CHROME.exe "] {
             assert_eq!(program_file(name).as_deref(), Some("chrome.exe"), "{name}");
         }
+        assert_eq!(program_file("Microsoft Edge").as_deref(), Some("msedge.exe"));
         for bad in ["", " ", "visual studio", "..", "a.b", "é"] {
             assert_eq!(program_file(bad), None, "{bad:?}");
         }
