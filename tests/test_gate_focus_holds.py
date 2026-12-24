@@ -253,8 +253,6 @@ DIALOG = "Delete “Report 12”? This cannot be undone."
 @pytest.mark.parametrize(
     "name",
     [
-        "Don’t Save",
-        "Don't Save",
         "Fermer",
         "Schließen",
         "Cerrar",

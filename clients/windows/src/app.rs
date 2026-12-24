@@ -652,8 +652,9 @@ pub enum Grant {
 /// precaution, because it cannot tell what has focus: a question it asks for
 /// a risk it saw (send, pay, delete), one that names a button, and a password
 /// field are asked every time. A text with an escape can hold a line break,
-/// which presses Return.
-pub fn grant(summary: &str) -> Option<Grant> {
+/// which presses Return. Return itself only in an `app` (the program in
+/// front) where it cannot send: elsewhere each one may be another message.
+pub fn grant(summary: &str, app: &str) -> Option<Grant> {
     if let Some((host, _)) = summary.strip_prefix("Open ").and_then(|s| s.split_once(" (http")) {
         let plain = !host.is_empty() && !host.contains(char::is_whitespace);
         return plain.then(|| Grant::Site(host.strip_prefix("www.").unwrap_or(host).into()));
@@ -669,6 +670,15 @@ pub fn grant(summary: &str) -> Option<Grant> {
             .strip_prefix(key)
             .is_some_and(|s| s.starts_with(" (the focused element is "))
     });
+    let app = app.rsplit('\\').next().unwrap_or_default().to_lowercase();
+    let again = again
+        && match app.as_str() {
+            // Their own questions (save, delete) are other windows.
+            "excel.exe" | "calculatorapp.exe" | "soffice.bin" => true,
+            // Notepad asks inside its window: only when a text has focus.
+            "winword.exe" | "notepad.exe" => summary.ends_with(", where Return may send)"),
+            _ => false,
+        };
     again.then(|| Grant::Again(summary.into()))
 }
 
@@ -1213,12 +1223,25 @@ mod tests {
             ),
             ("Type in a password field", false),
         ] {
-            assert_eq!(grant(summary).is_some(), may, "{summary}");
+            assert_eq!(grant(summary, r"C:\Office\EXCEL.EXE").is_some(), may, "{summary}");
+            // S3: in a browser, a mail or a chat, each Return is asked.
+            for app in ["chrome.exe", "olk.exe", "ms-teams.exe", ""] {
+                let kept = grant(summary, app).is_some();
+                assert!(!kept, "{summary} in {app}");
+            }
         }
-        let text = |t: &str| grant(&format!("type \"{t}\" (the focused element is unknown)"));
+        let unknown = "press return (the focused element is unknown)";
+        assert_eq!(
+            grant(unknown, "notepad.exe"),
+            None,
+            "its save question is in its window"
+        );
+        let named = "press return (the focused element is document \"a.txt\", where Return may send)";
+        assert!(grant(named, "Notepad.exe").is_some());
+        let text = |t: &str| grant(&format!("type \"{t}\" (the focused element is unknown)"), "chrome.exe");
         assert_eq!(text("two words"), Some(Grant::Text));
         assert_eq!(text("two words"), text("three more words"));
-        let site = |s: &str| grant(s);
+        let site = |s: &str| grant(s, "");
         let youtube = Some(Grant::Site("youtube.com".into()));
         assert_eq!(
             site("Open www.youtube.com (https://www.youtube.com/results?search_query=a)"),

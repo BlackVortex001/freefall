@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends, FocusRead};
+use crate::backend::{AxAction, Backends, Field, FocusRead, Secret};
 use crate::lines::{self, Line};
 use crate::media::{self, MediaKind};
 use crate::open::{self, OpenTarget};
@@ -127,6 +127,23 @@ struct Hold {
 const REST: Duration = Duration::from_secs(2);
 /// Time for a typed Tab to move the focus.
 const FOCUS_SETTLE: Duration = Duration::from_millis(60);
+
+/// Keys that put text in a field: a character, or a paste. Shortcuts, Tab,
+/// arrows, Escape and Return do not.
+fn enters_text(line: &Line) -> bool {
+    let has = |keys: &[String], k: &str| keys.iter().any(|x| x == k);
+    match line {
+        Line::Hold { key } => key == "space" || key.chars().count() == 1,
+        Line::Press { keys } => {
+            let chord = ["cmd", "control", "option"].iter().any(|k| has(keys, k));
+            let altgr = has(keys, "control") && has(keys, "option");
+            let paste = (has(keys, "v") && chord) || (has(keys, "insert") && has(keys, "shift"));
+            let character = has(keys, "space") || keys.iter().any(|k| k.chars().count() == 1);
+            paste || (character && (!chord || altgr))
+        }
+        _ => false,
+    }
+}
 const TAKEN_BACK: &str = "bad_command: interrupted by the user";
 
 const KEEP_FRAMES: usize = 16;
@@ -600,6 +617,11 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
+                // A yes is for what was in front when it was asked. Only the
+                // person moves it meanwhile: no command runs here.
+                let target = self.binding();
+                let looks = self.cfg.confirm == ConfirmPolicy::Ask && !self.cfg.mode.posts_nothing();
+                let asked_at = looks.then(|| self.b.input.field(self.cfg.mode, target));
                 let mut approved = !self.stopped
                     && self.hold.is_none()
                     && match self.cfg.confirm {
@@ -610,6 +632,14 @@ impl<T: Transport> Client<T> {
                 // Esc twice or a takeover while the person was deciding: no.
                 if approved && (self.poll_user()? != Decision::Ignore || self.stopped) {
                     approved = false;
+                }
+                if approved && let Some(at) = asked_at {
+                    let now = self.b.input.field(self.cfg.mode, target);
+                    let keys = ["type ", "press ", "hold "].iter().any(|k| r.summary.starts_with(k));
+                    if now.window != at.window || (keys && now.id != at.id) {
+                        self.log.push("the focus moved while the person was asked".into());
+                        approved = false;
+                    }
                 }
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
@@ -754,6 +784,44 @@ impl<T: Transport> Client<T> {
             })
     }
 
+    /// What has keyboard focus. An app that is busy may not answer at once:
+    /// looked at again, briefly, before that counts as unknown.
+    fn field(&mut self, target: Option<TargetBinding>) -> Field {
+        let mut field = self.b.input.field(self.cfg.mode, target);
+        for _ in 0..2 {
+            if field.secret != Secret::Unknown {
+                break;
+            }
+            std::thread::sleep(FOCUS_SETTLE);
+            field = self.b.input.field(self.cfg.mode, target);
+        }
+        field
+    }
+
+    /// Whether text may go where it would land now. A password field asks, and
+    /// that yes is for that field only: looked at again right before.
+    fn may_type(&mut self, target: Option<TargetBinding>) -> Result<(), String> {
+        let field = self.field(target);
+        match field.secret {
+            Secret::No => return Ok(()),
+            Secret::Unknown => {
+                return Err(
+                    "bad_command: cannot tell whether this is a password field, so nothing was typed; \
+                            look at the screen and try once more, or ask the person to type it"
+                        .into(),
+                );
+            }
+            Secret::Yes => {}
+        }
+        if !self.agreed("type-password", "Type in a password field".into())? {
+            return Err("bad_command: the person did not agree to type in a password field".into());
+        }
+        if self.field(target) != field {
+            return Err("bad_command: the focus moved while the person was asked, so nothing was typed".into());
+        }
+        Ok(())
+    }
+
     /// Where a command's pointer goes on screen, from its batch frame's mapping.
     fn screen_point(&self, c: &WireCommand) -> Option<[f64; 2]> {
         let line = lines::parse(&c.line).ok()?;
@@ -852,6 +920,9 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: focus left the text field; look at the screen and click the field again".into());
         }
         let Line::Type { text } = &line else {
+            if enters_text(&line) {
+                self.may_type(target)?;
+            }
             return self.post(c, &events, target);
         };
         // A typed Tab can move into a password field: each part is looked at
@@ -861,11 +932,8 @@ impl<T: Transport> Client<T> {
             if i > 0 {
                 std::thread::sleep(FOCUS_SETTLE);
             }
-            if part != "\t" && self.b.input.password_focused(self.cfg.mode, target) {
-                let summary = "Type in a password field".into();
-                if !self.agreed("type-password", summary)? {
-                    return Err("bad_command: the person did not agree to type in a password field".into());
-                }
+            if part != "\t" {
+                self.may_type(target)?;
             }
             let part = Line::Type { text: part.into() };
             done = Ok(self.post(c, &plan::plan(&part, &mapping)?, target)?);

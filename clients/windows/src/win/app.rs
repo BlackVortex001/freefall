@@ -2456,7 +2456,10 @@ fn place() -> (isize, String) {
 /// The grant this question can give, and where it holds. Drive only:
 /// elsewhere the keys do not go to the window in front.
 fn may_allow(ui: &Ui, summary: &str) -> Option<(app::Grant, (isize, String))> {
-    let grant = app::grant(summary).filter(|_| ui.settings.mode == Mode::Drive)?;
+    // SAFETY: a plain read.
+    let front = win::probe::owner_of(unsafe { GetForegroundWindow() }).0;
+    let program = win::probe::image_path(front).unwrap_or_default();
+    let grant = app::grant(summary, &program).filter(|_| ui.settings.mode == Mode::Drive)?;
     let at = match grant {
         app::Grant::Site(_) => Default::default(), // a link needs no window
         _ => place(),

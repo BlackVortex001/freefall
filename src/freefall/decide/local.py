@@ -15,7 +15,7 @@ from ..types import Frame
 from .base import Answer, Question
 
 # Irreversible, high-risk actions only: sending (a form submit sends what was
-# typed), deleting, paying, credentials (signing in sends them), leaving a
+# typed), deleting, dropping unsaved changes, paying, credentials (signing in sends them), leaving a
 # list or a plan. Each word with the forms an instruction or a button uses
 # (the -s, -ing and noun forms: "deleting", "sending", "payments",
 # "passwords"), spelled out so a longer word that merely starts the same way
@@ -26,6 +26,7 @@ RISKY = re.compile(
     r"\b(send(?:s|ing)?|sent|submit(?:s|ting)?|submissions?|repl(?:y|ies|ying)|forward(?:s|ing)?|"
     r"publish(?:es|ing)?|post(?:s|ing)?|tweet(?:s|ing)?|delet(?:e|es|ing|ions?)|remov(?:e|es|ing|al)|"
     r"eras(?:e|es|ing|ure)|trash(?:es|ing)?|empty(?:ing)?\s+(?:the\s+)?trash|permanently|"
+    r"discard(?:s|ing)?|(?:don['’]?t|do\s+not)\s+save|"
     r"uninstall(?:s|ing)?|format|rm\s+-rf|drop\s+table|buy(?:s|ing)?|purchas(?:e|es|ing)|pay(?:s|ing)?|"
     r"payments?|checkout|plac(?:e|es|ing)\s+(?:an?\s+|the\s+|your\s+)?orders?|order\s+now|transfer(?:s|ring)?|"
     r"wires?|passwords?|passcodes?|passphrases?|credentials?|(?:api|secret|private)\s+keys?|"
@@ -63,7 +64,8 @@ _RISKY_WORDS = (
     "transférer|virement|soumettre|retirer|paiement|mot de passe|se connecter|connexion|se désabonner|"
     "désabonner|se désinscrire|désinscrire|commander|valider la commande|envoyez|envoyant|envoi|supprimez|"
     "supprimant|suppression|payez|payant|paiements|achetez|achat|effacez|publiez|soumettez|mots de passe|"
-    "connectez-vous|désabonnez-vous|"  # fr
+    "connectez-vous|désabonnez-vous|ne pas enregistrer|vider la corbeille|"
+    "(?:ignorer|abandonner|annuler) (?:les |vos |mes )?modifications|"  # fr
     "sende|senden|schick|schicke|schicken|lösche|löschen|kaufe|kaufen|bezahle|bezahlen|zahle|zahlen|"
     "veröffentliche|veröffentlichen|überweise|überweisen|absenden|abschicken|einreichen|entfernen|"
     "zahlung|passwort|kennwort|anmelden|einloggen|abbestellen|bestellen|zahlungspflichtig bestellen|"

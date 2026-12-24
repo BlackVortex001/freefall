@@ -90,10 +90,10 @@ pub trait Input {
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
-    /// Whether text typed now would land in a password field. False when the
-    /// platform cannot tell.
-    fn password_focused(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> bool {
-        false
+    /// What text typed now would land in. `Secret::No` here: a backend that
+    /// never looks types as before; one that looks says when it cannot tell.
+    fn field(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Field {
+        Field::default()
     }
     /// `open` in Drive, after the person agreed to a link: a Start menu app
     /// or a checked link (`open::parse`). Returns the name of what opened.
@@ -108,6 +108,26 @@ pub trait Input {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
     }
+}
+
+/// Whether a field hides what is typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Secret {
+    #[default]
+    No,
+    Yes,
+    /// The system did not answer: never taken for an ordinary field.
+    Unknown,
+}
+
+/// The field with keyboard focus.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Field {
+    pub secret: Secret,
+    /// Its window.
+    pub window: isize,
+    /// Which one in that window; empty when it has no identity.
+    pub id: Vec<i32>,
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

@@ -9,7 +9,7 @@
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use freefall_client_core::backend::{FocusRead, Input};
+use freefall_client_core::backend::{Field, FocusRead, Input, Secret};
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::{Mode, Point};
@@ -18,6 +18,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
+use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
 use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
@@ -42,8 +43,6 @@ pub struct WinInput {
     held: Held,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
-    /// Tells a password field; made on first use.
-    uia: Option<IUIAutomation>,
     /// Drive: the time the pointer takes to cross a screen; 0 jumps.
     glide_ms: u64,
 }
@@ -399,19 +398,39 @@ impl Input for WinInput {
         }
     }
 
-    fn password_focused(&mut self, mode: Mode, target: Option<TargetBinding>) -> bool {
-        // SAFETY: COM is initialized on this thread by win::init; plain
-        // property reads on the element that would take the keys.
-        unsafe {
-            if self.uia.is_none() {
-                self.uia = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+    fn field(&mut self, mode: Mode, target: Option<TargetBinding>) -> Field {
+        let window = match (mode, target) {
+            (Mode::Background, Some(t)) => focus_window(t).ok().map(|h| h.0 as isize),
+            // SAFETY: a plain read.
+            _ => Some(unsafe { GetForegroundWindow() }.0 as isize),
+        };
+        let unknown = Field {
+            secret: Secret::Unknown,
+            window: window.unwrap_or(0),
+            id: Vec::new(),
+        };
+        if unknown.window == 0 {
+            return unknown;
+        }
+        let of = (mode == Mode::Background).then_some(unknown.window);
+        let (tx, read) = channel();
+        // Its own thread, as in `read_focus`: an app that hangs must not
+        // delay a stop.
+        std::thread::spawn(move || {
+            // SAFETY: this thread's own COM apartment, released below.
+            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok() {
+                let _ = tx.send(secret_and_id(of));
+                // SAFETY: pairs the CoInitializeEx above; no COM object is left.
+                unsafe { CoUninitialize() };
             }
-            let Some(uia) = &self.uia else { return false };
-            let field = match (mode, target) {
-                (Mode::Background, Some(t)) => focus_window(t).ok().and_then(|h| uia.ElementFromHandle(h).ok()),
-                _ => uia.GetFocusedElement().ok(),
-            };
-            field.is_some_and(|f| f.CurrentIsPassword().is_ok_and(|p| p.as_bool()))
+        });
+        match read.recv_timeout(FIELD_ANSWERS) {
+            Ok(Ok((secret, id))) => Field {
+                secret: if secret { Secret::Yes } else { Secret::No },
+                id,
+                ..unknown
+            },
+            _ => unknown,
         }
     }
 
@@ -457,6 +476,37 @@ impl Input for WinInput {
     }
 }
 
+/// How long an app has to say what its field is.
+const FIELD_ANSWERS: Duration = Duration::from_millis(300);
+
+/// Whether the field with keyboard focus (or the control `of`) hides what is
+/// typed, and which one it is. Any step that fails is an error, never a no.
+fn secret_and_id(of: Option<isize>) -> windows::core::Result<(bool, Vec<i32>)> {
+    // SAFETY: COM is initialized on this thread; plain property reads. The
+    // array is ours: read within its bounds, then freed.
+    unsafe {
+        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+        let field = match of {
+            Some(h) => uia.ElementFromHandle(probe::hwnd(h))?,
+            None => uia.GetFocusedElement()?,
+        };
+        let secret = field.CurrentIsPassword()?.as_bool();
+        let array = field.GetRuntimeId()?;
+        let read = || -> windows::core::Result<Vec<i32>> {
+            (SafeArrayGetLBound(array, 1)?..=SafeArrayGetUBound(array, 1)?)
+                .map(|i| {
+                    let mut n = 0i32;
+                    SafeArrayGetElement(array, &i, (&raw mut n).cast())?;
+                    Ok(n)
+                })
+                .collect()
+        };
+        let id = read();
+        let _ = SafeArrayDestroy(array);
+        Ok((secret, id?))
+    }
+}
+
 /// The role of the text field with keyboard focus. None for anything else (a
 /// button, a list, a web page: a read-only document) and for a password.
 fn focused_field() -> Option<String> {
@@ -490,5 +540,84 @@ impl WinInput {
             return Err(format!("input: Windows blocked releasing {}", names.join(", ")));
         }
         Ok(names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, DispatchMessageW, ES_PASSWORD, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WS_POPUP,
+    };
+    use windows::core::w;
+
+    use super::*;
+
+    /// Real Windows controls: a password box, a plain one, one whose app
+    /// hangs and one that is gone.
+    #[test]
+    fn windows_tells_a_password_box_and_a_hung_app_tells_nothing() {
+        let edit = |style: i32| {
+            // SAFETY: a system class; destroyed below.
+            unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE(0),
+                    w!("EDIT"),
+                    None,
+                    WS_POPUP | WINDOW_STYLE(style as u32),
+                    0,
+                    0,
+                    100,
+                    20,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .unwrap()
+        };
+        let look = |h: HWND, answers: bool| {
+            let (of, (tx, read)) = (h.0 as isize, channel());
+            std::thread::spawn(move || {
+                // SAFETY: this thread's own COM apartment, kept to its end.
+                let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                let _ = tx.send(secret_and_id(Some(of)).ok());
+            });
+            let end = std::time::Instant::now() + Duration::from_secs(if answers { 10 } else { 1 });
+            while std::time::Instant::now() < end {
+                if let Ok(said) = read.try_recv() {
+                    return said;
+                }
+                if answers {
+                    let mut m = MSG::default();
+                    // SAFETY: this thread's own messages.
+                    unsafe {
+                        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                            DispatchMessageW(&m);
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            None
+        };
+        let (secret, plain) = (edit(ES_PASSWORD), edit(0));
+        let (a, b) = (look(secret, true).unwrap(), look(plain, true).unwrap());
+        assert!(a.0, "the password box");
+        assert!(!b.0, "the plain box");
+        assert_ne!(a.1, b.1, "two fields, two identities");
+        assert_eq!(look(secret, true).unwrap(), a, "the same field again");
+        assert_ne!(
+            look(secret, false).map(|f| f.0),
+            Some(false),
+            "a hung app is never a plain box"
+        );
+        // SAFETY: our own windows.
+        unsafe {
+            let _ = DestroyWindow(secret);
+            let _ = DestroyWindow(plain);
+        }
+        assert_eq!(look(secret, true), None, "a window that is gone");
     }
 }

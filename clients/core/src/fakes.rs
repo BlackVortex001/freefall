@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc::channel;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, FocusRead, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Field, FocusRead, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -109,8 +109,8 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
-    /// Answers to `password_focused`, in order; then false.
-    pub passwords: Rc<RefCell<VecDeque<bool>>>,
+    /// Answers to `field`, in order; then an ordinary field.
+    pub fields: Rc<RefCell<VecDeque<Field>>>,
     /// The text field with keyboard focus, for `read_focus`.
     pub focus: Rc<RefCell<Option<String>>>,
     /// Every `open` that reached the backend.
@@ -123,8 +123,8 @@ impl Input for FakeInput {
         tx.send(self.focus.borrow().clone()).ok()?;
         Some(read)
     }
-    fn password_focused(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> bool {
-        self.passwords.borrow_mut().pop_front().unwrap_or(false)
+    fn field(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Field {
+        self.fields.borrow_mut().pop_front().unwrap_or_default()
     }
     fn name(&self) -> &'static str {
         "fake"
@@ -207,7 +207,7 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
-    pub passwords: Rc<RefCell<VecDeque<bool>>>,
+    pub fields: Rc<RefCell<VecDeque<Field>>>,
     pub focus: Rc<RefCell<Option<String>>>,
     pub opened: Rc<RefCell<Vec<crate::open::OpenTarget>>>,
 }
@@ -238,7 +238,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
-        passwords: input.passwords.clone(),
+        fields: input.fields.clone(),
         focus: input.focus.clone(),
         opened: input.opened.clone(),
     };

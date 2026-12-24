@@ -63,7 +63,7 @@ jobs:
           Get-Content shots-err.txt
           if ($p.ExitCode -ne 0) { throw ("freefall-app ended with 0x{0:X8}" -f $p.ExitCode) }
           Get-ChildItem shots -Recurse
-          cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --lib -- win::update win::launch microphone journal --nocapture
+          cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --lib -- win::update win::launch win::input microphone journal --nocapture
           if ($LASTEXITCODE -ne 0) { throw "the update tests failed" }
       - name: The window when the screen's scale changes
         shell: pwsh
@@ -164,4 +164,4 @@ jobs:
           retention-days: 14
       - name: Launcher tests on real Windows (open)
         shell: bash
-        run: cargo test --manifest-path clients/Cargo.toml -p freefall-windows --lib -- win::launch win::update --nocapture
+        run: cargo test --manifest-path clients/Cargo.toml -p freefall-windows --lib -- win::launch win::update win::input --nocapture

@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Input};
+use freefall_client_core::backend::{AxAction, Field, Input, Secret};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
@@ -928,10 +928,129 @@ fn open_runs_in_drive_and_a_link_only_after_a_yes() {
     assert!(h.opened.borrow().is_empty());
 }
 
+fn field(secret: Secret, window: isize) -> Field {
+    Field {
+        secret,
+        window,
+        id: vec![1],
+    }
+}
+
+/// A Drive session that answers questions with `answer`, and what `fields`
+/// says has focus at each look. Gives: done, the text and keys posted, the
+/// questions asked, the error.
+fn typed(answer: bool, fields: &[Field], line: &str) -> (bool, String, usize, String) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.confirm = ConfirmPolicy::Ask;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    c.set_confirm_asker(Box::new(move |r| {
+        assert_eq!(r.summary, "Type in a password field");
+        count.set(count.get() + 1);
+        Some(answer)
+    }));
+    c.start(Duration::from_secs(1)).unwrap();
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    h.fields.borrow_mut().extend(fields.iter().cloned());
+    let r = command(&mut brain, &mut c, json!([cmd("c1", line)]));
+    let text: String = h
+        .posted
+        .borrow()
+        .iter()
+        .filter_map(|(_, e)| match e {
+            PlannedEvent::Unicode { text } => Some(text.clone()),
+            PlannedEvent::KeyDown { key } => Some(format!("<{key}>")),
+            _ => None,
+        })
+        .collect();
+    let error = r[0]["error"].as_str().unwrap_or_default().to_string();
+    (r[0]["ok"] == json!(true), text, asked.get(), error)
+}
+
 /// Text for a password field waits for a yes, also when a typed Tab leads there.
 #[test]
 fn a_password_field_asks_before_typing() {
-    let typed = |answer: bool, passwords: &[bool], line: &str| {
+    let (no, yes) = (field(Secret::No, 1), field(Secret::Yes, 1));
+    let said = |answer, fields: &[Field], line| {
+        let (ok, text, asked, _) = typed(answer, fields, line);
+        (ok, text, asked)
+    };
+    let both = [yes.clone(), yes.clone()];
+    assert_eq!(said(true, &both, r#"type "abc""#), (true, "abc".into(), 1));
+    assert_eq!(said(false, &both, r#"type "abc""#), (false, "".into(), 1));
+    assert_eq!(said(false, &[], r#"type "abc""#), (true, "abc".into(), 0));
+    assert_eq!(
+        said(false, &[no, yes.clone()], r#"type "bob\tabc""#),
+        (false, "bob\t".into(), 1)
+    );
+    // One key at a time, or pasted, is the same text.
+    for line in ["press a", "press shift+a", "press control+v", "hold a"] {
+        assert_eq!(
+            said(false, std::slice::from_ref(&yes), line),
+            (false, "".into(), 1),
+            "{line}"
+        );
+    }
+    // Moving about and leaving is not text.
+    for line in ["press tab", "press escape", "press control+a"] {
+        let (ok, _, asked) = said(false, std::slice::from_ref(&yes), line);
+        assert_eq!((ok, asked), (true, 0), "{line}");
+    }
+}
+
+/// S1: when the system does not say what the field is, nothing is typed; an
+/// answer a moment later lets the text through.
+#[test]
+fn an_unreadable_field_gets_no_text() {
+    let lost = vec![field(Secret::Unknown, 1); 20];
+    for line in [r#"type "abc""#, "press a", "press control+v"] {
+        let (ok, text, asked, error) = typed(true, &lost, line);
+        assert_eq!((ok, text.as_str(), asked), (false, "", 0), "{line}");
+        assert!(error.contains("nothing was typed"), "{error}");
+    }
+    let (ok, text, ..) = typed(true, &[field(Secret::Unknown, 1)], r#"type "abc""#);
+    assert_eq!((ok, text.as_str()), (true, "abc"));
+}
+
+/// S2: a yes is for the field it was asked about, not for the one in front
+/// once it is given.
+#[test]
+fn a_yes_is_void_once_the_field_changes() {
+    let asked_for = field(Secret::Yes, 1);
+    let other = Field {
+        id: vec![2],
+        ..asked_for.clone()
+    };
+    for now in [field(Secret::Yes, 2), other, field(Secret::No, 1)] {
+        let (ok, text, asked, _) = typed(true, &[asked_for.clone(), now.clone()], r#"type "abc""#);
+        assert_eq!((ok, text.as_str(), asked), (false, "", 1), "{now:?}");
+    }
+}
+
+/// S2, for the brain's own questions: another window voids any yes, another
+/// field only one about keys.
+#[test]
+fn the_brains_question_is_void_once_the_window_changes() {
+    let at = field(Secret::No, 1);
+    let next = Field {
+        id: vec![2],
+        ..at.clone()
+    };
+    for (summary, now, stands) in [
+        ("press return", at.clone(), true),
+        ("press return", field(Secret::No, 2), false),
+        ("press return", next.clone(), false),
+        ("click 10 20 (button \"Delete\")", next, true),
+        ("click 10 20 (button \"Delete\")", field(Secret::No, 2), false),
+    ] {
         let (client_end, brain_end) = mem_pair();
         let (backends, h) = fakes::backends(None);
         let mut cfg = ClientConfig::new("freefall-windows/0.1");
@@ -941,36 +1060,17 @@ fn a_password_field_asks_before_typing() {
         let mut brain = Brain(brain_end);
         brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
         let mut c = Client::new(cfg, client_end, backends);
-        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
-        let count = asked.clone();
-        c.set_confirm_asker(Box::new(move |r| {
-            assert_eq!(r.summary, "Type in a password field");
-            count.set(count.get() + 1);
-            Some(answer)
-        }));
+        c.set_confirm_asker(Box::new(|_| Some(true)));
         c.start(Duration::from_secs(1)).unwrap();
-        assert!(c.capture_once().unwrap());
         while !brain.idle() {}
-        h.passwords.borrow_mut().extend(passwords);
-        let r = command(&mut brain, &mut c, json!([cmd("c1", line)]));
-        let text: String = h
-            .posted
-            .borrow()
-            .iter()
-            .filter_map(|(_, e)| match e {
-                PlannedEvent::Unicode { text } => Some(text.clone()),
-                _ => None,
-            })
-            .collect();
-        (r[0]["ok"] == json!(true), text, asked.get())
-    };
-    assert_eq!(typed(true, &[true], r#"type "abc""#), (true, "abc".into(), 1));
-    assert_eq!(typed(false, &[true], r#"type "abc""#), (false, "".into(), 1));
-    assert_eq!(typed(false, &[], r#"type "abc""#), (true, "abc".into(), 0));
-    assert_eq!(
-        typed(false, &[false, true], r#"type "bob\tabc""#),
-        (false, "bob\t".into(), 1)
-    );
+        h.fields.borrow_mut().extend([at.clone(), now]);
+        brain.say(
+            "confirm.request",
+            json!({"confirm_id": "k", "cmd_id": "c1", "summary": summary, "countdown_s": 60}),
+        );
+        c.pump(T).unwrap();
+        assert_eq!(brain.expect("confirm.reply")["approved"], json!(stands), "{summary}");
+    }
 }
 
 /// Clicking Now is the answer, not a takeover; Esc while the question is
