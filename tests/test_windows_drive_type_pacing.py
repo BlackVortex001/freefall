@@ -86,7 +86,7 @@ def _run(s, script, task="fill the form"):
         pass
 
     async def request(key, kind, timeout, *, cmds):
-        if not cmds[0]["line"].startswith(("done", "say")):
+        if not cmds[0]["line"].startswith(("done", "say", "note")):
             sent.append(cmds[0]["line"])
         return {"ok": True}
 
@@ -107,7 +107,7 @@ def test_a_1001_character_line_never_reaches_the_client_and_the_model_splits_it(
     over, half = "a" * 1_001, "a" * 500
     script = [
         f'type "{over}"\npress return\n',
-        f'type "{half}"\ntype "{half}a"\ndone "typed"\n',
+        f'note "expect: the text shows"\ntype "{half}"\ntype "{half}a"\ndone "typed"\n',
     ]
     result, brain, sent = _run(_session(monkeypatch), script)
     # The long line and the Return after it were never sent; the split lines were.
@@ -122,7 +122,7 @@ def test_a_1001_character_line_never_reaches_the_client_and_the_model_splits_it(
 
 def test_a_1000_character_line_is_sent_whole(monkeypatch):
     line = "a" * 1_000
-    result, brain, sent = _run(_session(monkeypatch), [f'type "{line}"\ndone "typed"\n'])
+    result, brain, sent = _run(_session(monkeypatch), [f'note "expect: the text shows"\ntype "{line}"\ndone "typed"\n'])
     assert sent == [f'type "{line}"']
     assert result.status == "done"
     assert not any("refused" in c for c in brain.confirmed)

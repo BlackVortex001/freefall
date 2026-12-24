@@ -92,7 +92,7 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
     # told why on its next turn and the task goes on.
     as_brain_host(monkeypatch, "windows")
     seen = []
-    planner(monkeypatch, [["click 10 10"], ['done "typed"']], seen)
+    planner(monkeypatch, [["click 10 10"], ['note "expect: Ada shows"', 'done "typed"']], seen)
     refusal = "background_focus: focusing would steal the foreground in Background mode; use coordinates or Drive mode"
 
     async def run():
@@ -102,6 +102,8 @@ def test_background_focus_refusal_reaches_the_planner_with_its_reason(monkeypatc
             first = (await until(ws, "computer.commands"))["cmds"][0]
             assert first["line"] == "click 10 10"
             await refuse(ws, first, refusal)
+            note = (await until(ws, "computer.commands"))["cmds"][0]
+            await ack(ws, note)
             last = (await until(ws, "computer.commands"))["cmds"][0]
             assert last["line"] == 'done "typed"'
             await ack(ws, last)
@@ -192,8 +194,10 @@ def test_everything_else_still_stops_the_task(monkeypatch, capsys, mode, error):
             await until(ws, "task.updated", state="stopped")
 
     asyncio.run(run())
-    # The reason names the command's verb and the refusal, never its text.
-    assert f"command failed or denied: press ({error})" in capsys.readouterr().err
+    # The log keeps the refusal's code, never a text it does not know.
+    err = capsys.readouterr().err
+    code = error.partition(":")[0]
+    assert (f"stopped: {code}" in err) if "_" in code else ("stopped: unknown cause" in err and code not in err)
     assert len(seen) == 1
 
 

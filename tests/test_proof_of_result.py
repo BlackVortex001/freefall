@@ -64,7 +64,42 @@ def run(rig, frames=True):
     return rig.end
 
 
+SHOWN = 'note "expect: the results show"\n'
 EXPECT = 'note "expect: A1 to A3 show 10, 20, 30"\nnote "expect: A4 shows the sum 60"\n'
+
+
+def test_a_done_that_names_no_result_is_asked_for_them_then_refused(monkeypatch):
+    done = 'done "the sum is there"\n'
+    rig = rig_with(monkeypatch, ["click 12 20\n" + done, EXPECT + done], Eyes(YES))
+    assert run(rig)["state"] == "done" and len(rig.prompts) == 2
+    assert [c for c in rig.commands if not c.startswith("note")] == ["click 12 20"]
+    eyes = Eyes(YES)
+    rig = rig_with(monkeypatch, ["click 12 20\n" + done, done], eyes)
+    end = run(rig)
+    assert end["state"] == "stopped" and len(rig.prompts) == 2 and not eyes.seen
+    assert end["notes"][-1] == "Not verified: the sum is there"
+
+
+def test_a_result_too_many_is_never_taken_for_seen(monkeypatch):
+    many = "".join(f'note "expect: cell {n}"\n' for n in range(6))
+    rig = rig_with(monkeypatch, [many + 'click 12 20\ndone "all in"\n'], Eyes(YES))
+    end = run(rig)
+    assert end["state"] == "stopped" and "Could not be checked: cell 5" in end["notes"][-1]
+
+
+@pytest.mark.parametrize("look, state", [(YES, "done"), (NO, "stopped")])
+def test_a_line_run_without_a_model_is_looked_at_too(monkeypatch, look, state):
+    eyes = Eyes(look)
+    rig = rig_with(monkeypatch, [], eyes)
+
+    async def scenario():
+        await rig.send("input.text.append", text="press f5")
+        rig.task = await rig.finish()
+        rig.end = rig.s.describe(rig.task)
+
+    steer.play(rig, scenario)
+    assert rig.commands == ["press f5"] and eyes.seen and not rig.prompts
+    assert rig.end["state"] == state
 
 
 def test_done_only_when_each_expected_result_is_seen(monkeypatch):
@@ -98,21 +133,21 @@ def test_an_unclear_result_is_said_and_never_repeated(monkeypatch, capsys):
 
 @pytest.mark.parametrize("eyes", [None, Eyes(RuntimeError("503"))], ids=["none", "unavailable"])
 def test_without_a_working_checker_nothing_is_announced_as_done(monkeypatch, eyes):
-    rig = rig_with(monkeypatch, ['click 12 20\ndone "clicked"\n'], eyes)
+    rig = rig_with(monkeypatch, [SHOWN + 'click 12 20\ndone "clicked"\n'], eyes)
     end = run(rig)
     assert end["state"] == "stopped" and len(rig.prompts) == 1 and rig.errors[-1]["code"] == "unverified"
 
 
 def test_a_late_page_is_looked_at_once_more(monkeypatch):
     eyes = Eyes(NO, YES)
-    rig = rig_with(monkeypatch, ['click 12 20\ndone "the results show"\n'], eyes)
+    rig = rig_with(monkeypatch, [SHOWN + 'click 12 20\ndone "the results show"\n'], eyes)
     assert run(rig)["state"] == "done"
     assert len(rig.prompts) == 1 and eyes.seen[0] < eyes.seen[1]
 
 
 def test_an_old_picture_proves_nothing(monkeypatch):
     eyes = Eyes(YES)
-    rig = rig_with(monkeypatch, ['click 12 20\ndone "clicked"\n'], eyes)
+    rig = rig_with(monkeypatch, [SHOWN + 'click 12 20\ndone "clicked"\n'], eyes)
 
     async def ack(c):
         await rig.send("computer.command.results", results=[dict(cmd_id=c["cmd_id"], at=1, ok=True, error="")])
@@ -126,7 +161,7 @@ def test_an_old_picture_proves_nothing(monkeypatch):
 
 def test_the_same_text_is_not_typed_again_blindly(monkeypatch):
     turns = [
-        'click 12 20\ntype "dido songs"\ndone "searched"\n',
+        SHOWN + 'click 12 20\ntype "dido songs"\ndone "searched"\n',
         'type "dido songs"\ndone "searched"\n',
         'done "searched"\n',
     ]

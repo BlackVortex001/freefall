@@ -651,6 +651,10 @@ const TABLE: &[(&str, &str)] = &[
         "Non vérifié : {}. Impossible à vérifier : {}.",
     ),
     ("Not verified: {}", "Non vérifié : {}"),
+    (
+        "Still working: nothing is checked yet",
+        "Toujours en cours : rien n'est encore vérifié",
+    ),
     ("Blocked: {}", "Bloqué : {t}"),
     ("Stopped before any action", "Arrêté avant toute action"),
     ("Stopped. Last step sent: {}", "Arrêté. Dernière étape envoyée : {t}"),

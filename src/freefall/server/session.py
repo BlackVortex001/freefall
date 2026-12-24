@@ -1079,13 +1079,8 @@ class Session:
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
-        # The offline checker never looks at the screen. The planner's own model,
-        # which gets these pictures anyway, then says whether a task is done.
-        verifier = None
         looks = planning and not (self.local or guide or sink.scripted or self.mode == "dry-run")
-        if looks and getattr(decision, "name", "local") == "local":
-            with suppress(Exception):  # none: the task ends "not verified"
-                verifier = get_decider(f"structured:{provider or cfg.provider}", cfg)
+        verifier = self.checker(decision, provider) if looks else None
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
             decider=decision,
@@ -1115,6 +1110,7 @@ class Session:
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,
+                proof=not self.local and self.platform == "windows",
                 background=self.mode == "background",
                 private_drive=self.mode == "drive" and self.capture_mode == "app" and bool(self.target_app),
                 # Drawing is a client feature: only a client that says it
@@ -1447,7 +1443,9 @@ class Session:
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
-                log(f"task {t.id} {result.status}: {log_code(result.error or '')}")
+                # A stop keeps its reason in the summary.
+                why = result.error or (result.summary if result.status == "stopped" else "")
+                log(f"task {t.id} {result.status}: {log_code(why or '')}")
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             if self.paused:
@@ -1501,6 +1499,15 @@ class Session:
         "no_change": "scrolled, but nothing on screen moved. Point at what should scroll and say it again.",
         "unchecked": "scroll sent, but no new screen frame came to check that anything moved.",
     }
+
+    def checker(self, decider, provider=None):
+        """What looks at the screen when `decider` is the offline one: the
+        planner's own model, which gets these pictures anyway. None: nobody,
+        and what was done ends "not verified"."""
+        if getattr(decider, "name", "local") != "local":
+            return None
+        with suppress(Exception):
+            return get_decider(f"structured:{provider or self.cfg.provider}", self.cfg)
 
     def opens_off_mac(self, mode) -> bool:
         """A Windows or Linux app runs `open` only when it says so (capability
@@ -1556,7 +1563,16 @@ class Session:
                 if ran and intent.kind in ("scroll", "repeat") and not b.cfg.dry_run:
                     moved = await b.screen_moved()
             self.tasks.note("instant: " + "; ".join(b.confirmed), t.id)
-            if ran and moved is not True:
+            unseen = None
+            if ran and moved is True and b.cfg.proof and not b.cfg.dry_run:
+                b.verifier = self.checker(b.decider)
+                unseen = await b.unseen(t.title)
+            if unseen:
+                self.stopped.add(t.id)
+                status = unseen.status
+                self.tasks.note(failure_note(unseen, ""), t.id)
+                await self.emit("error", code=status, message=failure_message(unseen))
+            elif ran and moved is not True:
                 self.stopped.add(t.id)
                 status = "no_change" if moved is False else "unchecked"
                 why = self.SCROLL_NOT_SEEN[status]
@@ -1696,10 +1712,7 @@ class Session:
                     saved_tasks=bool(saved.load()),
                     proof=self.platform == "windows" and self.mode != "dry-run",
                 )
-                verifier = None
-                if self.platform == "windows" and not self.local and not can_check(decider):
-                    with suppress(Exception):  # none: replies about an act end "not verified"
-                        verifier = get_decider(f"structured:{cfg.provider}", cfg)
+                verifier = self.checker(decider) if self.platform == "windows" and not self.local else None
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak, prompt=prompt, verifier=verifier)
                 await agent.start()
                 break

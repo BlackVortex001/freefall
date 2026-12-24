@@ -325,7 +325,7 @@ LOG_CODES = frozenset(
     acting_lock agent_acting
     400 401 403 404 408 409 413 422 429 500 502 503 504 529 HTTP background_focus bad_command bad_event bad_key
     dry_run_only element_disabled guide_mode missing_key no_frame_mapping no_target_app off_target_app
-    off_target_window stale_target killswitch killed withdrawn secure_field user_input audio audio_busy
+    off_target_window stale_target target_changed killswitch killed withdrawn secure_field user_input audio audio_busy
     audio_empty insufficient_quota invalid_api_key model_not_found rate_limit_exceeded context_length_exceeded
     session_expired RESOURCE_EXHAUSTED PERMISSION_DENIED UNAUTHENTICATED CERTIFICATE_VERIFY_FAILED OPENAI_API_KEY
     GEMINI_API_KEY ANTHROPIC_API_KEY python-socks APIConnectionError APIStatusError APITimeoutError AssertionError

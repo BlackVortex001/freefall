@@ -267,6 +267,7 @@ const CODES: &[&str] = &[
     "off_target_app",
     "off_target_window",
     "stale_target",
+    "target_changed",
     "acting_lock",
     "agent_acting",
     "killswitch",

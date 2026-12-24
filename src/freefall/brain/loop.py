@@ -215,6 +215,9 @@ class BrainConfig:
     draw_visible: bool = False
     # The Freefall app client runs the lines: it can `open "Name"` (prompt.py).
     app_client: bool = False
+    # The Windows app: a task that acted is done only when each result the
+    # model named (note "expect: ...") shows on screen.
+    proof: bool = False
     # A Windows app client that runs `open` (capability `open`, Drive only).
     open_command: bool = False
     # Background mode: input goes to one app's pid, so global shortcuts
@@ -433,6 +436,8 @@ class Brain:
         # Looks at the screen when the decider cannot (the offline one).
         self.verifier = verifier
         self._expected: list[str] = []  # results the model said would show, before acting
+        self._beyond: list[str] = []  # those over MAX_EXPECTED: never checked, so never done
+        self._asked_results = False
         self._judged: dict[str, float] = {}  # those results at the last look
         self._unproven = ""  # why the last done check gave no verdict
         self._done_refused = 0
@@ -1421,10 +1426,10 @@ class Brain:
         # run keeps its notes on its own task (note_task_id).
         note_task_id: int | None = None
         if cmd.verb == "note":
-            if (m := EXPECT.match(cmd.args["text"])) and len(self._expected) < MAX_EXPECTED:
+            if m := EXPECT.match(cmd.args["text"]):
                 what = plain_note(m.group(1))[:160]
-                if what and what not in self._expected:
-                    self._expected.append(what)
+                if what and what not in self._expected + self._beyond:
+                    (self._expected if len(self._expected) < MAX_EXPECTED else self._beyond).append(what)
             if self.note_task_id is not None:
                 note_task_id = self.note_task_id
             else:
@@ -2390,7 +2395,7 @@ class Brain:
         the first one may have arrived without showing."""
         return (
             self.cfg.app_client
-            and self._done_refused > 0
+            and (self._done_refused > 0 or self._asked_results)
             and cmd.verb in ("type", "el_type")
             and cmd.args["text"] in self._typed
             and not self._replaces
@@ -2418,8 +2423,11 @@ class Brain:
             frame = self.ring.newest()
             return None if frame is None else await self._look(summary, frame)
         self._unproven = ""
-        if self.verifier is None and getattr(self.decider, "name", "") == "local":
+        if not self._can_look():
             self._unproven = "nothing here can look at the screen"
+            return None
+        if self._needs_results():
+            self._unproven = "it did not say what the screen should show"
             return None
         loop = asyncio.get_running_loop()
         end = loop.time() + VERIFY_S
@@ -2435,6 +2443,23 @@ class Brain:
             if await self.ring.wait_for(lambda f: f.changed and f.seq > seq, max(0.0, end - loop.time())):
                 p = await self._look(summary, self.ring.newest(), max(0.5, end - loop.time()))
         return p
+
+    async def unseen(self, request: str) -> RunResult | None:
+        """None when the screen shows that `request` was carried out. For the
+        lines run without a model: the request itself is the result to see."""
+        self.task, self._expected = request, [plain_note(f"what was asked: {request}")[:160]]
+        p = await self._verify_done(request)
+        if p is not None and p >= self.cfg.done_threshold:
+            return None
+        why = self._unproven or "the latest screenshot does not show it"
+        return RunResult("unverified", request, error=why)
+
+    def _can_look(self) -> bool:
+        return self.verifier is not None or getattr(self.decider, "name", "") != "local"
+
+    def _needs_results(self) -> bool:
+        """It acted, but named nothing the screen can be checked for."""
+        return self.cfg.proof and self._last_dispatch_t is not None and not self._expected
 
     def _shows_last_act(self, frame: Frame | None) -> bool:
         if frame is None or self._last_dispatch_t is None:
@@ -2456,6 +2481,7 @@ class Brain:
         if not answers or any(a.probability is None for a in answers):
             return None
         self._judged = {asked[a.name]: a.probability for a in answers if a.name in asked}
+        self._judged |= dict.fromkeys(self._beyond, 0.5)
         p = min([answers[0].probability, *(p for p in self._judged.values() if p <= SEEN_NO)])
         unsure = [w for w, p_ in self._judged.items() if SEEN_NO < p_ < SEEN_YES]
         low = SEEN_NO if self.verifier is not None else self.cfg.done_threshold
@@ -2548,6 +2574,7 @@ class Brain:
                 and not self._refused_turn  # let the planner act on the refusal before judging completion
                 and not self._stroke_capped  # a drawing cut at the stroke limit is not finished
                 and self.cfg.early_done_threshold is not None
+                and not self.cfg.proof  # one look at the whole task proves no single result
                 and self.decider is not None
                 and not self.cfg.dry_run
             ):
@@ -2686,6 +2713,23 @@ class Brain:
                         f"model said done but its last action changed nothing on screen ({self._no_more(turn)})"
                     )
                     break
+                if (
+                    self.cfg.verify_done
+                    and not self.cfg.dry_run
+                    and self._needs_results()
+                    and self._can_look()
+                    and not self._asked_results
+                    and turn < self.cfg.max_turns
+                ):
+                    self._asked_results = True
+                    self._log("done_check", ok=False, reason="no expected result named")
+                    self.feedback.append(
+                        "You wrote done without saying what to check. Do not act again unless something is missing: "
+                        'write one note "expect: ..." line for each result the user asked for, as the screen '
+                        "shows it, then done."
+                    )
+                    self._done_summary = None
+                    continue
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p
                 if self.cfg.verify_done and not self.cfg.dry_run and p is None:

@@ -174,7 +174,7 @@ def test_a_correction_without_a_pause_does_not_say_busy(monkeypatch):
 
 
 def test_a_pause_withdraws_the_question_and_it_is_asked_again(monkeypatch):
-    line = 'type "pay now"\npress enter\n'
+    line = 'note "expect: paid"\ntype "pay now"\npress enter\n'
     rig = Rig(monkeypatch, [line, "press enter\n", 'done "ok"\n'], answer=False, mode="background")
 
     async def always_ask(self, cmd, *a, **k):

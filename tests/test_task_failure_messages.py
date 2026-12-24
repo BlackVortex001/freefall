@@ -44,7 +44,7 @@ def test_model_error_reaches_the_user_history_and_log(monkeypatch, capsys):
     assert notes == [message]
     assert state == "stopped"
     err = capsys.readouterr().err
-    assert "401 Unauthorized" in err and fake_key not in err
+    assert "HTTPStatusError 401" in err and fake_key not in err
 
 
 @pytest.mark.parametrize(
@@ -75,7 +75,8 @@ def test_unexpected_exception_is_named_not_hidden(capsys):
     assert errors == [{"code": "task", "message": "Task failed: ValueError: frame ring closed"}]
     assert notes == ["Task failed: ValueError: frame ring closed"]
     assert state == "stopped"
-    assert "frame ring closed" in capsys.readouterr().err
+    err = capsys.readouterr().err  # the log can be shared: the kind of error, not its text
+    assert "failed: ValueError" in err and "frame ring closed" not in err
 
 
 def test_done_is_not_an_error():
@@ -118,7 +119,7 @@ def test_model_failure_names_the_model_not_verification(capsys):
     )
     assert errors == [{"code": "error", "message": message}]
     assert notes == [message] and state == "stopped"
-    assert f"error: {message}" in capsys.readouterr().err
+    assert "error: HTTP 429 rate_limit_exceeded" in capsys.readouterr().err
 
 
 def test_multiline_error_is_one_line():
@@ -139,4 +140,4 @@ def test_stuck_never_repeats_typed_text(line, capsys):
 def test_timeout_is_logged(capsys):
     errors, notes, _ = finish(raises=TimeoutError())
     assert errors == [{"code": "timeout", "message": "Task exceeded its time limit"}]
-    assert "timeout: Task exceeded its time limit" in capsys.readouterr().err
+    assert "timeout: time limit" in capsys.readouterr().err
