@@ -32,7 +32,7 @@ _MAC_SHORTCUTS = """- Prefer keyboard shortcuts: cmd+space opens Spotlight, cmd+
 - Use app menus by keyboard, never by clicking the menu bar (in drive mode that click is refused): press the item's shortcut (cmd+o, cmd+s, cmd+,), or press cmd+shift+/ to search the Help menu, type the item name, then press down and return."""
 # Said to Live voice too (live/agent.py).
 APP_TIPS = """- In a spreadsheet (Excel), type one cell's value, then press down (next row) or tab (next column, and after a formula) before the next value; a click on a cell first selects it. Do not press return there: it asks the user every time.
-- On YouTube, for each search, also a new one, open "https://www.youtube.com/results?search_query=words+to+search" instead of typing in the page's search box: old text and its buttons get in the way there. If a video is playing, press k first to pause it. Then check that the results are for this search, and click the first video result to play it. With the video playing (not the search box focused): k play or pause, l forward 10 seconds, j back 10 seconds, f full screen, m mute, shift+n next video."""
+- On YouTube, for each search, also a new one, open "https://www.youtube.com/results?search_query=words+to+search" instead of typing in the page's search box: old text and its buttons get in the way there. If a video is playing, press k first to pause it. Then check that the results are for this search, and click the first video result (not an ad) to play it, also when the user only said to search for a song or a video: the task is done once it plays, unless they asked for the list of results. With the video playing (not the search box focused): k play or pause, l forward 10 seconds, j back 10 seconds, f full screen, m mute, shift+n next video."""
 # Off macOS the shortcut key is ctrl; `cmd` (alias win) is the Windows or Super key.
 _WINDOWS_SHORTCUTS = (
     """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
@@ -142,7 +142,7 @@ _MAC_OPEN_LINES = """- To open an app or a folder, or to switch to an app, write
 # The Windows app opens Start menu apps and links in Drive (capability
 # `open`); it asks the person before a link. Without it, Start stays.
 _WINDOWS_START_LINE = """- Press win to open Start, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
-_WINDOWS_OPEN_LINES = """- To open an app from the Start menu, write open "Name" (open "Microsoft Edge", open "Notepad"); for a web page, open "https://..." opens it in the default browser once the person agrees. Use ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
+_WINDOWS_OPEN_LINES = """- To open an app from the Start menu, write open "Name" (open "Microsoft Edge", open "Notepad"); for a web page, open "https://..." opens it in the browser in front, else in the default one, once the person agrees. To use a browser the user named, open it by name first, then the link. A browser that is already open comes to the front, without a new window. Open an app or a link once: if it does not show yet, wait and look again, never open it a second time. Use ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps."""
 WINDOWS_OPEN_COMMAND_LINE = (
     'open "https://example.com" (the person agrees first, then it opens in their browser)\n'
     'open "Name"               (open a Start menu app: open "Microsoft Edge")\n'

@@ -17,6 +17,7 @@ def test_the_windows_prompt_lists_open_only_when_the_app_runs_it():
     assert opens != plain
     assert WINDOWS_OPEN_COMMAND_LINE in opens
     assert 'open "Name"' not in plain
+    assert "browser in front" in opens and "never open it a second time" in opens
     assert "Press win to open Start" in plain and "Press win to open Start" not in opens
     # Guide never acts; macOS and Linux keep their own prompts.
     assert system_prompt(platform="windows", app_client=True, open_command=True, guide=True) == system_prompt(

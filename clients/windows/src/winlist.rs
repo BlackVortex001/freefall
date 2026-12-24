@@ -194,6 +194,39 @@ pub fn exe_matches(image_path: &str, name: &str) -> bool {
     !want.is_empty() && stem.eq_ignore_ascii_case(want)
 }
 
+/// The browsers a checked link may be handed to by name.
+pub const BROWSERS: [&str; 6] = [
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "vivaldi.exe",
+];
+
+/// The browser an image path names.
+pub fn browser(image_path: &str) -> Option<&'static str> {
+    let file = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
+    BROWSERS.into_iter().find(|b| b.eq_ignore_ascii_case(file))
+}
+
+/// The program path of the browser the person sees in front: the topmost
+/// real window's, past Freefall's own windows (`own`) and the taskbar.
+pub fn front_browser(raws: &[RawWindow], own: u32, image: &dyn Fn(u32) -> Option<String>) -> Option<String> {
+    let front = raws
+        .iter()
+        .find(|w| w.on_screen() && !w.tool && w.pid != own && !is_shell_window(&w.class))?;
+    image(front.pid).filter(|path| browser(path).is_some())
+}
+
+/// The topmost window of `browser`, minimized ones included.
+pub fn browser_window(raws: &[RawWindow], name: &str, image: &dyn Fn(u32) -> Option<String>) -> Option<isize> {
+    raws.iter()
+        .filter(|w| w.visible && !w.cloaked && !w.tool)
+        .find(|w| image(w.pid).and_then(|p| browser(&p)) == Some(name))
+        .map(|w| w.hwnd)
+}
+
 /// Pick the app instance for `--private NAME`: the process of the topmost
 /// visible window whose executable matches. `image` answers the image path
 /// of a pid (QueryFullProcessImageNameW).
@@ -356,6 +389,45 @@ mod tests {
             bounds,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_link_goes_to_the_browser_in_front() {
+        let win = |hwnd, pid, class: &str| RawWindow {
+            hwnd,
+            pid,
+            visible: true,
+            bounds: [0, 0, 800, 600],
+            class: class.into(),
+            ..Default::default()
+        };
+        let image = |pid| {
+            let path = match pid {
+                1 => r"C:\Program Files\Freefall\freefall-app.exe",
+                2 => r"C:\Program Files\Google\Chrome\Application\Chrome.exe",
+                3 => r"C:\Program Files\Mozilla Firefox\firefox.exe",
+                _ => r"C:\Windows\explorer.exe",
+            };
+            Some(path.to_string())
+        };
+        let mut all = vec![
+            win(10, 1, "FreefallPill"),
+            win(11, 4, "Shell_TrayWnd"),
+            win(12, 2, "Chrome_WidgetWin_1"),
+            win(13, 3, "MozillaWindowClass"),
+        ];
+        let front = |all: &[RawWindow]| front_browser(all, 1, &image).and_then(|p| browser(&p));
+        assert_eq!(front(&all), Some("chrome.exe"));
+        assert_eq!(browser_window(&all, "firefox.exe", &image), Some(13));
+        assert_eq!(browser_window(&all, "msedge.exe", &image), None);
+        // Minimized: no longer in front, still the window to bring back.
+        all[2].iconic = true;
+        assert_eq!(front(&all), Some("firefox.exe"));
+        assert_eq!(browser_window(&all, "chrome.exe", &image), Some(12));
+        // Another app in front: the default browser decides.
+        all.insert(0, win(14, 4, "CabinetWClass"));
+        assert_eq!(front(&all), None);
+        assert_eq!(browser(r"C:\Temp\notchrome.exe"), None);
     }
 
     #[test]

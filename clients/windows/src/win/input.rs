@@ -246,6 +246,22 @@ fn send(records: &[Record]) -> usize {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) as usize }
 }
 
+/// Windows lets only the program with the latest input change the window in
+/// front: an empty mouse record, which moves and presses nothing.
+pub fn allow_foreground() {
+    let nothing = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwExtraInfo: EXTRA_INFO,
+                ..Default::default()
+            },
+        },
+    };
+    // SAFETY: one fully initialized INPUT record.
+    unsafe { SendInput(&[nothing], size_of::<INPUT>() as i32) };
+}
+
 /// The virtual screen and the foreground thread's keyboard layout.
 fn screen_and_layout() -> (keys::VirtualScreen, HKL) {
     // SAFETY: system metrics and the foreground thread's layout are plain reads.

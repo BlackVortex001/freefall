@@ -94,7 +94,14 @@ def live_prompt(
         parts.append(
             'To open or switch to an app, always use the act line open "Name", with the name the user says '
             '(open "Calculatrice"); never look for it in Start, Search, the Dock or the taskbar. '
-            'open "https://..." opens a web page. Then look at the new screen before the next act. If open fails, find another way.'
+            'open "https://..." opens a web page'
+            + (
+                " in the browser in front, else in the default one: for a browser the user named, open it by name first"
+                if sys.platform == "win32"
+                else ""
+            )
+            + ". Open each app or page once: if it does not show yet, wait, never open it again. "
+            "Then look at the new screen before the next act. If open fails, find another way."
         )
     if saved_tasks:
         parts.append(

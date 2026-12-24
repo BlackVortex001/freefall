@@ -3,12 +3,16 @@
 //! only when it points at an existing local .exe that does not run scripts;
 //! the .exe starts on its own, or, when the shortcut adds options, the
 //! shortcut opens as a Start menu click would; a Store app (Notepad and Calculator on
-//! Windows 11) is started by its app id. Links go to the default browser.
-//! Nothing the model wrote ever becomes a path, a program or an argument.
+//! Windows 11) is started by its app id. Links go to the browser in front,
+//! else to the default one, and that browser is then brought to the front; a
+//! browser that is already open is brought forward, not started again.
+//! Nothing the model wrote ever becomes a path or a program, and only a
+//! checked http(s) link (core `open::parse`) becomes an argument, to a browser.
 
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use freefall_client_core::open::{self, OpenTarget};
 use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDriveTypeW};
@@ -19,14 +23,23 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
 use windows::Win32::UI::Shell::{
-    BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellLinkW, KF_FLAG_DEFAULT,
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHGetKnownFolderItem, SIGDN_NORMALDISPLAY,
-    SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW, ShellLink,
+    ASSOCF_NONE, ASSOCSTR_EXECUTABLE, AssocQueryStringW, BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems,
+    IShellItem, IShellLinkW, KF_FLAG_DEFAULT, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    SHGetKnownFolderItem, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING, ShellExecuteExW, ShellLink,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, Interface, PCWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsIconic, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindowAsync,
+};
+use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, w};
 
+use super::monitor::user_input_count;
 use super::update::real_path;
+use super::{input, probe};
+use crate::winlist;
+
+/// How long a browser gets to show its window, and to come forward by itself.
+const BROWSER_SHOWN: Duration = Duration::from_secs(3);
+const BY_ITSELF: Duration = Duration::from_millis(700);
 
 /// One Start menu entry: a shortcut file, or a Store app's id.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,10 +68,32 @@ pub fn open(target: &OpenTarget) -> Result<String, String> {
 }
 
 fn run(target: &OpenTarget) -> Result<String, String> {
+    let before = user_input_count();
     match target {
         OpenTarget::Link { url, host } => {
-            shell_open(url, None)?;
-            Ok(host.clone())
+            let front = winlist::front_browser(&probe::raw_windows(), std::process::id(), &probe::image_path);
+            // Only the installed one: another copy has its own profile and
+            // pages, and a program is never started from a window's word.
+            let program = front.and_then(|path| {
+                let found = locked_program(&app_path(winlist::browser(&path)?)?).ok()?;
+                found.0.to_string_lossy().eq_ignore_ascii_case(&path).then_some(found)
+            });
+            let browser = match &program {
+                Some((exe, _locked)) => {
+                    // The link has no quote, space or backslash (open::parse).
+                    shell_run(&exe.to_string_lossy(), Some(&format!("\"{url}\"")), exe.parent())?;
+                    winlist::browser(&exe.to_string_lossy())
+                }
+                None => {
+                    shell_open(url, None)?;
+                    default_browser()
+                }
+            };
+            Ok(match browser {
+                Some(b) if bring_forward(b, before) => format!("{host} in {b}"),
+                Some(b) => format!("{host} in {b}, not in front"),
+                None => host.clone(),
+            })
         }
         OpenTarget::App(want) => {
             let entries = start_menu();
@@ -75,7 +110,7 @@ fn run(target: &OpenTarget) -> Result<String, String> {
                         .and_then(|file| app_path(&file));
                     let (exe, _locked) =
                         locked_program(&path.ok_or(why)?).map_err(|why| format!("bad_command: \"{want}\" {why}"))?;
-                    shell_open(&exe.to_string_lossy(), exe.parent())?;
+                    start(&exe, before)?;
                     return Ok(want.clone());
                 }
             };
@@ -92,7 +127,7 @@ fn run(target: &OpenTarget) -> Result<String, String> {
                         // own options and folder, which Freefall does not judge.
                         shell_open(&lnk.to_string_lossy(), None)?;
                     } else {
-                        shell_open(&exe.to_string_lossy(), exe.parent())?;
+                        start(&exe, before)?;
                     }
                 }
             }
@@ -101,8 +136,80 @@ fn run(target: &OpenTarget) -> Result<String, String> {
     }
 }
 
+/// Start a checked program. A browser that is already open comes forward
+/// instead: started again it would open one more window each time.
+fn start(exe: &Path, before: u64) -> Result<(), String> {
+    let browser = winlist::browser(&exe.to_string_lossy());
+    if browser.is_none_or(|b| window_of(b).is_none()) {
+        shell_open(&exe.to_string_lossy(), exe.parent())?;
+    }
+    if let Some(b) = browser {
+        bring_forward(b, before);
+    }
+    Ok(())
+}
+
+fn window_of(browser: &str) -> Option<isize> {
+    winlist::browser_window(&probe::raw_windows(), browser, &probe::image_path)
+}
+
+/// The browser Windows opens https links with, when it is one we know.
+fn default_browser() -> Option<&'static str> {
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: writes one string into a buffer of the length given.
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_NONE,
+            ASSOCSTR_EXECUTABLE,
+            w!("https"),
+            w!("open"),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .ok()
+    .ok()?;
+    winlist::browser(&wide_str(&buf))
+}
+
+/// Wait for `browser` to be in front; Windows may leave it behind another
+/// window, and then it is brought forward. False: it did not come, or the
+/// person did something since `before`: the screen is theirs, nothing moves.
+fn bring_forward(browser: &str, before: u64) -> bool {
+    let began = Instant::now();
+    while began.elapsed() < BROWSER_SHOWN && user_input_count() == before {
+        // SAFETY: a plain query.
+        let front = unsafe { GetForegroundWindow() };
+        if probe::image_path(probe::pid_of(front)).and_then(|p| winlist::browser(&p)) == Some(browser) {
+            return true;
+        }
+        if began.elapsed() >= BY_ITSELF
+            && let Some(window) = window_of(browser)
+        {
+            let window = probe::hwnd(window);
+            input::allow_foreground();
+            // SAFETY: plain calls; a window that is gone is refused.
+            unsafe {
+                if IsIconic(window).as_bool() {
+                    // Not waited for: a browser that hangs must not hold this up.
+                    let _ = ShowWindowAsync(window, SW_RESTORE);
+                }
+                let _ = SetForegroundWindow(window);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
 pub fn shell_open(file: &str, dir: Option<&Path>) -> Result<(), String> {
+    shell_run(file, None, dir)
+}
+
+fn shell_run(file: &str, args: Option<&str>, dir: Option<&Path>) -> Result<(), String> {
     let file = HSTRING::from(file);
+    let args = args.map(HSTRING::from);
     let dir = dir.map(|d| HSTRING::from(d.as_os_str()));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -111,11 +218,12 @@ pub fn shell_open(file: &str, dir: Option<&Path>) -> Result<(), String> {
         fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: args.as_ref().map_or(PCWSTR::null(), |a| PCWSTR(a.as_ptr())),
         lpDirectory: dir.as_ref().map_or(PCWSTR::null(), |d| PCWSTR(d.as_ptr())),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // SAFETY: the strings outlive the call; no parameters are ever passed.
+    // SAFETY: the strings outlive the call.
     unsafe { ShellExecuteExW(&mut info) }.map_err(|e| format!("open failed: {}", e.message()))
 }
 
@@ -352,6 +460,51 @@ mod tests {
             "a desktop entry comes from its shortcut"
         );
         assert!(!app_id(r"{6D809377-6AF0-444B-8957-A3773F02200E}\x.exe!a"));
+    }
+
+    /// With the real Chrome of the build computer: named twice it has one
+    /// window, and a link goes to it and shows, also from behind another app.
+    #[test]
+    fn a_browser_opens_once_and_shows_the_link() {
+        if std::env::var_os("GITHUB_ACTIONS").is_none() || app_path("chrome.exe").is_none() {
+            return; // it opens windows: not on anyone's own computer
+        }
+        let shown = || {
+            let all = probe::raw_windows();
+            let chrome = |w: &&winlist::RawWindow| {
+                w.on_screen() && probe::image_path(w.pid).and_then(|p| winlist::browser(&p)) == Some("chrome.exe")
+            };
+            all.iter().filter(chrome).count()
+        };
+        let chrome = OpenTarget::App("Google Chrome".into());
+        open(&chrome).unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while shown() == 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        std::thread::sleep(Duration::from_secs(2));
+        let before = shown();
+        assert!(before > 0, "Chrome shows");
+        open(&chrome).unwrap();
+        std::thread::sleep(Duration::from_secs(2));
+        assert_eq!(shown(), before, "no second window");
+        let link = OpenTarget::Link {
+            url: "https://example.com/?q=celine+dion".into(),
+            host: "example.com".into(),
+        };
+        assert_eq!(open(&link).unwrap(), "example.com in chrome.exe");
+        // Minimized, it comes back.
+        let window = probe::hwnd(window_of("chrome.exe").unwrap());
+        // SAFETY: a plain call on a window that is there.
+        let _ = unsafe { ShowWindowAsync(window, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE) };
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(unsafe { IsIconic(window) }.as_bool());
+        open(&chrome).unwrap();
+        assert!(!unsafe { IsIconic(window) }.as_bool(), "it came back");
+        assert_eq!(shown(), before);
+        let _ = std::process::Command::new("taskkill")
+            .args(["/IM", "chrome.exe", "/F"])
+            .status();
     }
 
     /// A program is started from where it really is, and cannot be swapped once checked.
