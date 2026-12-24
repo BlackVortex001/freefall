@@ -26,6 +26,8 @@ PRICES: dict[str, dict[str, float]] = {
     # planner and helper models
     "gemini-3.5-flash-lite": dict(in_text=0.30, in_audio=0.30, in_image=0.30, out_text=2.50, out_audio=2.50),
     "gemini-3.1-flash-lite": dict(in_text=0.25, in_audio=0.50, in_image=0.25, out_text=1.50, out_audio=1.50),
+    # Standard, short context (developers.openai.com/api/docs/pricing, 2026-12-24).
+    "gpt-6.1-terra": dict(in_text=1.00, in_audio=1.00, in_image=1.00, out_text=5.00, out_audio=5.00),
     "gpt-6-luna": dict(in_text=0.10, in_audio=0.10, in_image=0.10, out_text=0.50, out_audio=0.50),
 }
 # $ per 1M input tokens the provider had cached (2026-12-22). A model that is

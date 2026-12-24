@@ -15,7 +15,7 @@ from io import BytesIO
 
 from PIL import Image
 
-from .. import draw, instant
+from .. import draw, instant, spend
 from ..app_notes import AppNotes
 from ..audio import local_speech
 from ..audio.local_speech import LocalSpeechError, is_local
@@ -183,6 +183,9 @@ def log(line: str) -> None:
     """One line on stderr: the app keeps the brain's stderr as brain.log.
     Ids, times, outcomes and codes only (`log_code`): that log is shared."""
     print(line, file=sys.stderr, flush=True)
+
+
+spend.sink = log
 
 
 def slow_local_hint(cfg, platform) -> str:

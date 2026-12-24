@@ -885,10 +885,10 @@ pub fn asked(m: &ToWorker) -> Option<String> {
         ToWorker::Stop => Some("stops".into()),
         ToWorker::Mode(m) => Some(format!("mode {m:?}")),
         ToWorker::Live(left) => Some(if left.is_some() { "starts Live" } else { "ends Live" }.into()),
-        ToWorker::AudioEnd(_) => Some("let go of the talk keys".into()),
         ToWorker::Reconfigure(_) => Some("changed the settings".into()),
         ToWorker::Quit => Some("quits".into()),
-        ToWorker::Audio(_) | ToWorker::Target(_) => None,
+        // Logged when the keys go up: its last sound leaves a little later.
+        ToWorker::Audio(_) | ToWorker::AudioEnd(_) | ToWorker::Target(_) => None,
     }
 }
 

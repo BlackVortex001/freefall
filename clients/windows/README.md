@@ -134,6 +134,11 @@ menu-bar popover:
   typed text or an unknown line it keeps only the length (`journal.rs`), so it
   can be shared, and nothing sends it. Settings > Copy the log puts its last
   lines on the clipboard, also without what an older version wrote.
+  Each line also has the seconds since the app started, which a change of the
+  computer's clock does not move, and each paid call to a model says what it
+  cost at the list price (an estimate, not a bill).
+  `python clients/scripts/measure_log.py freefall.log` sums both up; the cap
+  of Live covers only its voice and transcription.
 - **The brain.** The app finds or starts the brain the way `freefall-windows`
   does (`brain.rs`, below): the installed brain next to `bin\`, with a fresh
   owner token it must prove before any frame is sent and

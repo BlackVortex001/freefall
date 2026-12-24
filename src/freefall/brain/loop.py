@@ -24,7 +24,7 @@ from ..act.focus import FrontApp, bring_to_front
 from ..act.mapping import Mapping
 from ..capture.ring import shows_after
 from ..clock import ActionTiming, SessionClock
-from .. import draw
+from .. import draw, spend
 from ..commands import (
     GUIDE_VERBS,
     MAX_LABEL_CHARS,
@@ -1917,6 +1917,7 @@ class Brain:
         replan = self.cfg.replan_check if self.cfg.replan_check is not None else not self.cfg.dry_run
         if replan and not self.cfg.guide:
             replan_task = asyncio.create_task(self._replan_watch(request_t))
+        before = getattr(self.provider, "timing", None)
         stream = self.provider.stream(messages, images=images, max_tokens=self.cfg.max_tokens)
         line_start: float | None = None
         stopped = False
@@ -2053,6 +2054,7 @@ class Brain:
                     await aclose()
                 except Exception:
                     pass
+            spend.call("planning", self.provider, before)
         pt = getattr(self.provider, "timing", None)
         ttft = None
         if pt is not None and pt.first_token_at is not None:

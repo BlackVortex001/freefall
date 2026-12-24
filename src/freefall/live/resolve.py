@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
+from .. import spend
 from ..capture.ring import FrameRing
 from ..commands import POINTER, Command, parse_line
 from ..elements import ElementStore, ElementTable
@@ -235,8 +236,12 @@ class ProviderGrounder:
         text = ""
         self.calls += 1
         # Two short lines, after what a thinking model spends first.
-        async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=1000):
-            text += chunk
+        before = getattr(self.provider, "timing", None)
+        try:
+            async for chunk in self.provider.stream(msgs, images=[frame], max_tokens=1000):
+                text += chunk
+        finally:
+            spend.call("pointing", self.provider, before)
         t = getattr(self.provider, "timing", None)
         self.input_tokens += getattr(t, "input_tokens", 0) or 0
         self.output_tokens += getattr(t, "output_tokens", 0) or 0

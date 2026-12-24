@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use freefall_client_core::safety::UserEvent;
+use freefall_client_core::safety::{EVENT_TAG, UserEvent, UserEventKind};
 use windows::Win32::Foundation::{HINSTANCE, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -45,7 +45,22 @@ pub fn user_input_count() -> u64 {
     USER_INPUT.load(Ordering::SeqCst)
 }
 
+/// When the user last pressed Esc, in milliseconds of `now`.
+static ESCAPE: AtomicU64 = AtomicU64::new(u64::MAX);
+
+/// Milliseconds since the user last pressed Esc.
+pub fn since_escape() -> Option<u64> {
+    let at = ESCAPE.load(Ordering::SeqCst);
+    ((now() * 1000.0) as u64).checked_sub(at)
+}
+
 fn forward(e: Option<UserEvent>) {
+    if let Some(e) = &e
+        && e.kind == (UserEventKind::KeyDown { escape: true })
+        && e.tag != EVENT_TAG
+    {
+        ESCAPE.store((e.t * 1000.0) as u64, Ordering::SeqCst);
+    }
     if let Some(e) = &e
         && hooks::counts_as_user_input(e)
     {

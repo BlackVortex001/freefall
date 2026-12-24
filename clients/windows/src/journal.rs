@@ -7,7 +7,8 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
+use std::time::Instant;
 
 /// Then it becomes `freefall.old.log` and a new one begins.
 const FULL: u64 = 1 << 20;
@@ -61,10 +62,14 @@ pub fn start(dir: &Path) {
     *journal() = Journal::open(dir.join("freefall.log")).ok();
 }
 
-/// One line: the time, who says it (`app`, `brain`, `voice`...), and what.
+/// One line: the time, the seconds since the app started, who says it (`app`,
+/// `brain`, `voice`...), and what. The seconds are for measuring: the clock
+/// of the computer can be set meanwhile.
 pub fn note(who: &str, what: &str) {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
     if let Some(j) = journal().as_mut() {
-        j.write(&format!("{} {who}: {}\n", now(), shareable(who, what)), FULL);
+        let up = START.elapsed().as_secs_f64();
+        j.write(&format!("{} +{up:.3} {who}: {}\n", now(), shareable(who, what)), FULL);
     }
 }
 
@@ -84,10 +89,18 @@ const LINES: &[&str] = &[
     "changed the settings",
     "closed",
     "ends Live",
+    "cost: {w} {m}: # in, # out, $# estimated",
+    "cost: {w} {m}: # in, # out, price unknown",
+    "cost: {w} {m}: # s, $# estimated",
+    "cost: {w} {m}: # s, price unknown",
+    "cost: {w} {m}: # tokens, $# estimated",
+    "cost: {w} {m}: # tokens, price unknown",
+    "cost: {w} {m}: tokens unknown, price unknown",
     "goes on",
     "halted: Stopped: Esc pressed twice",
     "holds the task",
     "idle",
+    "input blocked # ms after Esc",
     "let go of the talk keys",
     "live: end of speech, # s after the last loud sound",
     "live: ended after # s: # s of sound, # pictures, # calls (# failed), # cuts, # errors, # tokens",
@@ -105,6 +118,7 @@ const LINES: &[&str] = &[
     "push to talk: # s of sound transcribed in # s",
     "push to talk: # s of sound, transcribed while it was spoken",
     "quits",
+    "shown in # ms",
     "sound waited # ms before it left",
     "starts Live",
     "status: Connecting to the brain",
@@ -203,6 +217,12 @@ const WORDS: &[&str] = &[
     "logout",
     "status",
     "models",
+    // What a paid call was for.
+    "live",
+    "planning",
+    "pointing",
+    "transcription",
+    "verification",
     // The steps and the tools of the voice.
     "act",
     "check",
@@ -442,12 +462,20 @@ fn same(template: &str, what: &str) -> bool {
 /// A line of the file, "date time who: what", without what an older version
 /// wrote there. None: the rest of a request on several lines.
 fn filtered(line: &str) -> Option<String> {
-    let mut parts = line.splitn(4, ' ');
-    let (date, time, who, what) = (parts.next()?, parts.next()?, parts.next()?, parts.next().unwrap_or(""));
+    let (date, rest) = line.split_once(' ')?;
+    let (time, rest) = rest.split_once(' ')?;
+    // " +12.345": not in the lines of an older version.
+    let up = rest
+        .split(' ')
+        .next()
+        .filter(|s| s.strip_prefix('+').is_some_and(number));
+    let rest = up.map_or(rest, |u| rest[u.len()..].trim_start());
+    let up = up.map_or(String::new(), |u| format!(" {u}"));
+    let (who, what) = rest.split_once(' ').unwrap_or((rest, ""));
     let clock = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit() || "-:.".contains(c));
     let who = who.strip_suffix(':')?;
     let known = ["app", "brain", "voice", "person", "step", "task"].contains(&who);
-    (known && clock(date) && clock(time)).then(|| format!("{date} {time} {who}: {}", shareable(who, what)))
+    (known && clock(date) && clock(time)).then(|| format!("{date} {time}{up} {who}: {}", shareable(who, what)))
 }
 
 #[cfg(windows)]
@@ -549,6 +577,12 @@ mod tests {
             ("brain", "live: end of speech, 0.5 s after the last loud sound"),
             ("brain", "live: act: ok in 90 ms, on a picture 640 ms old"),
             ("brain", "task 3 done in 4.2 s: 2 model turns, 5 steps"),
+            ("app", "shown in 12 ms"),
+            ("app", "input blocked 9 ms after Esc"),
+            ("brain", "cost: planning openai: 5200 in, 80 out, $0.005600 estimated"),
+            ("brain", "cost: verification openai: tokens unknown, price unknown"),
+            ("brain", "cost: transcription openai: 3.2 s, $0.000240 estimated"),
+            ("brain", "cost: live openai: 21000 tokens, $0.090000 estimated"),
         ] {
             assert_eq!(shareable(who, line), line);
         }

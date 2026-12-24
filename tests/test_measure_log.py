@@ -29,12 +29,97 @@ LOG = """\
 """
 
 
-def test_times_and_failures_come_from_the_log_without_what_was_asked():
+def test_an_old_log_is_still_read_by_the_clock_of_the_computer():
     found = measure_log.measure(LOG.splitlines())
-    assert found["shown"] == [40]
-    assert found["typed: first step"] == [1500]
-    assert found["spoken: first step"] == [1000] and found["held: first step"] == [2000]
-    assert found["task"] == [4000, 2000, 3000] and found["failed"] == [2000]
-    assert found["stop"] == [12] and found["picture age"] == [640]
+    assert found["input to display"] == [40]
+    # To the end of the first act, not to its start.
+    assert found["typed: first act"] == [1600]
+    assert found["task"] == [4000, 2000, 3000] and found.failed == 1
+    assert found["button to stop"] == [12] and found["picture age"] == [640]
     shown = measure_log.table(found)
-    assert "tasks not done: 1 of 3" in shown and "secret" not in shown
+    assert "estimates" in shown and "tasks not done: 1" in shown and "secret" not in shown
+
+
+def log(*lines):
+    """(seconds since the start, line), on a computer whose clock goes back an hour at 5 s."""
+    return [f"2026-12-24 {10 - (t >= 5):02}:00:{t % 60:06.3f} +{t:.3f} {line}" for t, line in lines]
+
+
+def test_a_clock_set_back_and_two_tasks_at_once_do_not_mix_the_times():
+    found = measure_log.measure(
+        log(
+            (0, "app: Freefall 0.4.1 started: openai:gpt-6.1-terra, Drive, private off, language fr"),
+            (1, "person: asks: (9 characters)"),
+            (1.02, "app: shown in 20 ms"),
+            (1.1, "task: active #1: (9 characters)"),
+            (2, "step: c_1 wait (3 characters)"),
+            (2.5, "step: c_1 done"),
+            (3, "step: c_2 open (4 characters)"),
+            (4, "step: c_2 bad_command: (4 characters)"),
+            (4.1, "step: c_3 open (4 characters)"),
+            (6, "step: c_3 done"),
+            (7, "person: asks: (5 characters)"),
+            (7.1, "task: queued #1: (9 characters)"),
+            (7.2, "task: active #2: (5 characters)"),
+            (8, "step: c_4 key win"),
+            (8.5, "step: c_4 done"),
+            (9, "task: done #1: (9 characters)"),
+            (11, "task: stopped #2: (5 characters)"),
+        )
+    )
+    assert not found.wall_clock and "estimates:" not in measure_log.table(found)
+    assert found["input to display"] == [20]
+    assert found["typed: first act"] == [5000, 1500]
+    assert found["task"] == [8000, 4000] and found.failed == 1
+
+
+def test_a_measure_without_its_end_is_counted_missing():
+    found = measure_log.measure(
+        log(
+            (1, "person: asks: (9 characters)"),
+            (1.1, "task: active #1: (9 characters)"),
+            (2, "brain: live: the model hears speech"),
+            (2.25, "app: status: On hold"),
+            (3, "person: stops"),
+            (3.05, "app: idle"),
+            (4, "app: input blocked 30 ms after Esc"),
+            (5, "person: stops"),
+            (0, "app: Freefall 0.4.1 started: openai:gpt-6.1-terra, Drive, private off, language fr"),
+        )
+    )
+    assert found["typed: first act"] == [] and found.missing["typed: first act"] == 1
+    assert found["heard to hold"] == [250]
+    assert found["speech start to heard"] == [] and found.missing["speech start to heard"] == 1
+    assert found["button to stop"] == [50] and found.missing["button to stop"] == 1
+    assert found["Esc twice to stop"] == [30]
+    assert found["task"] == [2050] and found.failed == 1  # the person stopped it
+
+
+COSTS = (
+    (1, "brain: cost: planning openai: 1000 in, 10 out, $0.010000 estimated"),
+    (2, "brain: cost: planning openai: 2000 in, 10 out, $0.020000 estimated"),
+    (3, "task: stopped #1: (5 characters)"),
+    (4, "brain: cost: transcription openai: 3.2 s, $0.000240 estimated"),
+    (5, "brain: cost: live openai: 21000 tokens, $0.090000 estimated"),
+)
+
+
+def test_a_failure_is_paid_by_the_successes_seen():
+    found = measure_log.measure(log(*COSTS))
+    assert found.costs == {
+        ("planning", "openai"): [0.01, 0.02],
+        ("transcription", "openai"): [0.00024],
+        ("live", "openai"): [0.09],
+    }
+    assert "failures included: $0.0601" in measure_log.table(found, 2)
+    assert "failures included: unavailable: no success" in measure_log.table(found, 0)
+    assert "failures included: unavailable: give" in measure_log.table(found)
+    found = measure_log.measure(log(*COSTS, (6, "brain: cost: verification openai: tokens unknown, price unknown")))
+    shown = measure_log.table(found, 2)
+    assert "(1 unknown)" in shown and "failures included: unavailable: some costs" in shown
+
+
+def test_median_p95_and_count_of_a_known_series():
+    found = measure_log.measure(log(*((i, f"app: shown in {i} ms") for i in range(1, 21))))
+    row = next(r for r in measure_log.table(found).splitlines() if r.startswith("input to display"))
+    assert row.split() == ["input", "to", "display", "10", "ms", "19", "ms", "20", "0"]

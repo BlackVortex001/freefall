@@ -30,6 +30,7 @@ from typing import Protocol
 
 import httpx
 
+from .. import spend
 from ..config import Config, split_spec
 from ..providers._http import _safe_error_text, client
 from .local_speech import LocalSpeechError, LocalTranscription, is_local
@@ -173,6 +174,7 @@ class OpenAITranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        spend.speech(self.name, pcm_seconds(pcm, rate))
         text = (resp.json().get("text") or "").strip()
         return "" if text and text == data.get("prompt") else text  # an echo, not speech
 
@@ -224,6 +226,7 @@ class GeminiTranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        spend.speech(self.name, pcm_seconds(pcm, rate))
         parts = [
             part.get("text", "")
             for cand in resp.json().get("candidates", [])
@@ -394,6 +397,7 @@ class DeepSeekTranscription:
         self.last_ms = (time.perf_counter() - t0) * 1000
         if resp.status_code >= 400:
             raise RuntimeError(f"STT HTTP {resp.status_code}: {_safe_error_text(resp.content, 200)}")
+        spend.speech(self.name, pcm_seconds(pcm, rate))
         return (resp.json().get("text") or "").strip()
 
 

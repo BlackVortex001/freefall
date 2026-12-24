@@ -26,14 +26,14 @@ from typing import Any
 
 from PIL import Image, ImageChops
 
-from .. import draw
+from .. import draw, spend
 from ..audio.utterance import clean_transcript, is_stop, is_wait
 from ..brain.prompt import APP_TIPS
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..server import saved
 from ..types import Frame, ToolSpec
-from .base import PER_MINUTE, STT_PER_MIN, LiveBackend, LiveEvent, Usage
+from .base import PER_MINUTE, PRICES, STT_PER_MIN, LiveBackend, LiveEvent, Usage
 from .proof import NOT_CHECKED, Announcer
 from .resolve import Found, Resolver
 
@@ -501,6 +501,11 @@ class LiveAgent:
                 f"{m.frames_sent} pictures, {len(m.tool_calls)} calls ({failed} failed), "
                 f"{m.interrupts} cuts, {len(m.errors)} errors, {tokens} tokens"
             )
+            model = self.backend.model
+            known = model in PRICES or model in PER_MINUTE
+            spend.live(self.backend.name, m.usage.total(), self.cost() - self._stt_cost() if known else None)
+            if heard_by := getattr(self.backend, "transcribe", None):
+                spend.speech(f"{self.backend.name.partition(':')[0]}:{heard_by}", m.audio_s)
         self.closed = True
         self.cancel_tools()
         # A provider disconnect initiates shutdown from the event loop task itself.
@@ -1262,8 +1267,10 @@ class LiveAgent:
         for all the audio sent: at most what is billed). Not the planner's."""
         m, model = self.metrics, self.backend.model
         mins = max(0.0, (self.s.clock.now() - m.started_t) / 60)
-        stt = STT_PER_MIN.get(getattr(self.backend, "transcribe", None), 0.0) * m.audio_s / 60
-        return round(m.usage.cost(model) + mins * PER_MINUTE.get(model, 0.0) + stt, 5)
+        return round(m.usage.cost(model) + mins * PER_MINUTE.get(model, 0.0) + self._stt_cost(), 5)
+
+    def _stt_cost(self) -> float:
+        return STT_PER_MIN.get(getattr(self.backend, "transcribe", None), 0.0) * self.metrics.audio_s / 60
 
     def summary(self) -> dict[str, Any]:
         m = self.metrics

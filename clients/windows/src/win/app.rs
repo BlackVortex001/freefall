@@ -41,7 +41,7 @@ use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenC
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::CF_UNICODETEXT;
-use windows::Win32::System::SystemInformation::GetLocalTime;
+use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::RichEdit::{
@@ -146,7 +146,7 @@ struct Ui {
     pill: Pill,
     /// The controls of the home page and of the settings page.
     pages: [Vec<HWND>; 2],
-    worker: Sender<ToWorker>,
+    worker: ToWorkerThread,
     from_worker: Receiver<ToUi>,
     settings: Settings,
     /// The talk keys that work, as a place in `app::TALK_KEYS`.
@@ -556,9 +556,6 @@ fn worker(
             Some(ToWorker::AudioEnd(_)) => sound.end().iter().for_each(|l| journal::note("voice", l)),
             _ => {}
         }
-        if let Some(what) = msg.as_ref().and_then(app::asked) {
-            journal::note("person", &what);
-        }
         // (Re)connect when there is no session or it works in another app.
         let start = |client: &mut Option<Client<WsTransport>>,
                      brain: &mut Option<brain::Ensured>,
@@ -738,6 +735,9 @@ fn worker(
             journal::note("step", &format!("{} {how}", r.cmd_id));
         }
         if c.stopped() {
+            if let Some(ms) = win::monitor::since_escape() {
+                journal::note("app", &format!("input blocked {ms} ms after Esc"));
+            }
             ui(ToUi::Held(None));
             ui(ToUi::Halted("Stopped: Esc pressed twice".into()));
             client = None;
@@ -1243,6 +1243,7 @@ fn talk_end(ui: &mut Ui) {
     let mut p = POINT::default();
     // SAFETY: valid out pointer.
     let pointer = unsafe { GetCursorPos(&mut p) }.ok().map(|_| [p.x as f64, p.y as f64]);
+    journal::note("person", "let go of the talk keys");
     begin(ui, "", "Transcribing");
     let (worker, report) = (ui.worker.clone(), ui.post.clone());
     std::thread::spawn(move || {
@@ -1523,6 +1524,20 @@ fn install_update(ui: &mut Ui) {
     }
 }
 
+/// The way to the worker. What the person asks is logged here, when they ask
+/// it: the worker can be busy.
+#[derive(Clone)]
+struct ToWorkerThread(Sender<ToWorker>);
+
+impl ToWorkerThread {
+    fn send(&self, m: ToWorker) -> Result<(), mpsc::SendError<ToWorker>> {
+        if let Some(what) = app::asked(&m) {
+            journal::note("person", &what);
+        }
+        self.0.send(m)
+    }
+}
+
 /// Send a task, or a correction of the running one.
 fn ask(ui: &mut Ui, text: String) {
     append_said(ui.main, &format!("> {text}"));
@@ -1542,6 +1557,9 @@ fn begin(ui: &mut Ui, task: &str, step: &str) {
     set_field(ui.pill_window, ID_PILL_FIELD, "");
     ui.pill.work(task, step);
     set_text(ui.main, ID_STATUS, step);
+    // SAFETY: plain reads: now, and when Windows got the click or key handled here.
+    let took = unsafe { GetTickCount().wrapping_sub(GetMessageTime() as u32) };
+    journal::note("app", &format!("shown in {took} ms"));
     if ui.settings.mode == Mode::Drive {
         // SAFETY: our own window.
         unsafe {
@@ -3729,7 +3747,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         pill_window: w.pill,
         pill: Pill::default(),
         pages: build_main(w.main, app::TALK_KEYS[0].0),
-        worker,
+        worker: ToWorkerThread(worker),
         from_worker,
         settings: Settings::default(),
         talk_keys: Some(0),
@@ -4025,7 +4043,7 @@ fn run_inner() -> Result<(), String> {
             pill_window: pill,
             pill: Pill::default(),
             pages,
-            worker: to_worker,
+            worker: ToWorkerThread(to_worker),
             from_worker: ui_rx,
             settings,
             talk_keys,
