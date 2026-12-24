@@ -95,6 +95,16 @@ pub trait Input {
     fn field(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Field {
         Field::default()
     }
+    /// The field under a point, as `field` says it; its window is the one a
+    /// click there brings to the front.
+    fn field_at(&mut self, _mode: Mode, _target: Option<TargetBinding>, _at: Point) -> Field {
+        Field::default()
+    }
+    /// What a click at `at`, or Return on what has focus, would run. `menu`:
+    /// a context menu is open, so what cannot be read may be its Paste.
+    fn command(&mut self, _at: Option<Point>, _menu: bool) -> Command {
+        Command::Other
+    }
     /// Which spreadsheet cell text typed now would start in: an opaque name,
     /// the same for the same workbook, sheet and cell. None: no spreadsheet
     /// in front, or it cannot tell (busy, a cell being edited).
@@ -116,6 +126,34 @@ pub trait Input {
     }
 }
 
+/// What a click or Return on something would run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Command {
+    #[default]
+    Other,
+    Paste,
+    /// A menu is open and the system did not say what is there.
+    Unknown,
+}
+
+/// Whether a command with this name pastes, in English or French. "Paste
+/// Ctrl+V", "Coller en texte brut", and Office's paste options.
+pub fn is_paste(name: &str) -> bool {
+    let name = name.replace('&', "").to_lowercase();
+    let first = name.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty());
+    matches!(first, Some("paste" | "coller" | "collage"))
+        || [
+            "keep text only",
+            "keep source formatting",
+            "merge formatting",
+            "conserver uniquement le texte",
+            "conserver la mise en forme source",
+            "fusionner la mise en forme",
+        ]
+        .iter()
+        .any(|p| name.trim_start().starts_with(p))
+}
+
 /// Whether a field hides what is typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Secret {
@@ -134,6 +172,42 @@ pub struct Field {
     pub window: isize,
     /// Which one in that window; empty when it has no identity.
     pub id: Vec<i32>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_paste;
+
+    #[test]
+    fn paste_commands_are_known_by_name() {
+        for name in [
+            "Paste",
+            "&Paste",
+            "Coller",
+            "C&oller\tCtrl+V",
+            "Paste Ctrl+V",
+            "Paste as plain text",
+            "Coller (P)",
+            "Collage spécial…",
+            "Paste…",
+            "  Coller",
+            "Conserver uniquement le texte (T)",
+            "Keep Text Only (T)",
+        ] {
+            assert!(is_paste(name), "{name}");
+        }
+        for name in [
+            "",
+            "Copy",
+            "Copier",
+            "Pasted items",
+            "Copy and paste help",
+            "Décoller",
+            "Cut",
+        ] {
+            assert!(!is_paste(name), "{name}");
+        }
+    }
 }
 
 /// Every OS seam a client needs, boxed so the session is OS-neutral.

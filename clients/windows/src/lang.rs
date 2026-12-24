@@ -201,6 +201,7 @@ const TABLE: &[(&str, &str)] = &[
         "dans {} s. Cliquez sur Maintenant pour le faire ; sinon, Freefall ne le fait pas.",
     ),
     ("Type in a password field", "Écrire dans un champ de mot de passe"),
+    ("Paste in a password field", "Coller dans un champ de mot de passe"),
     (
         "press return (the focused element is unknown)",
         "Appuyer sur Entrée (l'élément actif est inconnu)",
@@ -608,6 +609,10 @@ const TABLE: &[(&str, &str)] = &[
     (
         "the person did not agree to type in a password field",
         "vous n'avez pas accepté la saisie dans un champ de mot de passe",
+    ),
+    (
+        "the person did not agree to paste in a password field",
+        "vous n'avez pas accepté le collage dans un champ de mot de passe",
     ),
     (
         "music and volume keys need drive mode on Windows",

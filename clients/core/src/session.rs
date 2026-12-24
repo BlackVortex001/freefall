@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backend::{AxAction, Backends, Field, FocusRead, Secret};
-use crate::lines::{self, Line};
+use crate::backend::{self, AxAction, Backends, Command, Field, FocusRead, Secret};
+use crate::lines::{self, Button, Line};
 use crate::media::{self, MediaKind};
 use crate::open::{self, OpenTarget};
 use crate::owner;
@@ -149,6 +149,13 @@ fn enters_text(line: &Line) -> bool {
         _ => false,
     }
 }
+/// Whether a line opens the context menu of what has focus.
+fn menu_key(line: &Line) -> bool {
+    let Line::Press { keys } = line else { return false };
+    let has = |names: &[&str]| keys.iter().any(|k| names.contains(&k.as_str()));
+    has(&["apps", "menu", "contextmenu"]) || (has(&["f10"]) && has(&["shift", "rightshift"]))
+}
+const BY_HAND: &str = "press escape, click in the field and press ctrl+v, or ask the person to paste it";
 const TAKEN_BACK: &str = "bad_command: interrupted by the user";
 /// Not "interrupted": the person did not take over, the brain settles what follows.
 const SUSPENDED: &str = "suspended: the person started to speak, or the task is on hold";
@@ -212,6 +219,8 @@ pub struct Client<T: Transport> {
     wake: Option<Instant>,
     /// The last yes: for which command, where, and whether it types there.
     yes: Option<(String, Field, bool)>,
+    /// The agent opened a context menu: the field its Paste goes to.
+    behind: Option<Field>,
     /// Results not sent yet.
     finished: Vec<CommandResult>,
     stopped: bool,
@@ -276,6 +285,7 @@ impl<T: Transport> Client<T> {
             early: VecDeque::new(),
             wake: None,
             yes: None,
+            behind: None,
             finished: Vec::new(),
             stopped: false,
             takeover: None,
@@ -626,6 +636,7 @@ impl<T: Transport> Client<T> {
                     self.wake = None;
                     self.release_input();
                     self.hold = None;
+                    self.behind = None;
                 }
                 match (l.label.as_str(), self.hold.as_mut()) {
                     (LABEL_ON_HOLD, Some(h)) => h.unconfirmed = h.unconfirmed.saturating_sub(1),
@@ -960,6 +971,122 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
+    /// A context menu, or a click or Return that may run Paste: a paste is
+    /// text, so it goes only where text may go. Some: done here.
+    fn runs_menu(
+        &mut self,
+        c: &WireCommand,
+        line: &Line,
+        events: &[plan::PlannedEvent],
+        target: Option<TargetBinding>,
+    ) -> Result<Option<Value>, String> {
+        use plan::PlannedEvent::{MouseDown, MouseMove, MouseUp};
+        let at = events.iter().rev().find_map(|e| match e {
+            MouseMove { x, y } => Some(Point { x: *x, y: *y }),
+            _ => None,
+        });
+        let pressed = |b: Button| {
+            let is = |e: &plan::PlannedEvent| matches!(e, MouseDown { button } | MouseUp { button } if *button == b);
+            events.iter().any(is)
+        };
+        if pressed(Button::Right) {
+            let at = at.unwrap_or_else(|| self.b.input.pointer());
+            self.behind = Some(self.b.input.field_at(self.cfg.mode, target, at));
+            return Ok(None);
+        }
+        if menu_key(line) {
+            self.behind = Some(self.field(target));
+            return Ok(None);
+        }
+        let keys: &[String] = match line {
+            Line::Press { keys } => keys,
+            _ => &[],
+        };
+        let has = |names: &[&str]| keys.iter().any(|k| names.contains(&k.as_str()));
+        if self.cfg.platform.as_deref() == Some("windows")
+            && has(&["cmd", "win", "rightcmd", "rightwin"])
+            && has(&["v"])
+        {
+            return Err(format!(
+                "bad_command: the clipboard history is for the person only; {BY_HAND}"
+            ));
+        }
+        if has(&["escape", "esc"]) {
+            self.behind = None;
+            return Ok(None);
+        }
+        let click = pressed(Button::Left);
+        if !click && !has(&["return", "enter", "space"]) {
+            // A letter runs the menu's command that starts with it.
+            if self.behind.is_some() && (enters_text(line) || matches!(line, Line::Type { .. })) {
+                return Err(format!(
+                    "bad_command: a menu may be open, so nothing was typed; {BY_HAND}"
+                ));
+            }
+            return Ok(None);
+        }
+        let at = click.then(|| at.unwrap_or_else(|| self.b.input.pointer()));
+        let behind = self.behind.take();
+        match self.b.input.command(at, behind.is_some()) {
+            Command::Other => Ok(None),
+            Command::Unknown => Err(format!(
+                "bad_command: cannot tell whether this menu command pastes; {BY_HAND}"
+            )),
+            Command::Paste => self.may_paste(c, at, behind, target),
+        }
+    }
+
+    /// Whether Paste, about to run, may: `behind` is the field its menu was
+    /// opened on, else the one with focus. A password field asks. The question
+    /// closes the menu, so that yes is carried out as Ctrl+V, in that very
+    /// field only. Some: done here.
+    fn may_paste(
+        &mut self,
+        c: &WireCommand,
+        at: Option<Point>,
+        behind: Option<Field>,
+        target: Option<TargetBinding>,
+    ) -> Result<Option<Value>, String> {
+        const MOVED: &str = "bad_command: the focus moved, so nothing was pasted; look at the screen";
+        let menu = behind.is_some();
+        let field = match behind {
+            Some(field) if self.field(target).window != field.window => return Err(MOVED.into()),
+            Some(field) => field,
+            None => self.field(target),
+        };
+        match field.secret {
+            Secret::No => return Ok(None),
+            Secret::Unknown => return Err(format!("bad_command: cannot tell where this would paste; {BY_HAND}")),
+            Secret::Yes => {}
+        }
+        if !self.agreed("paste-password", "Paste in a password field".into())? {
+            return Err("bad_command: the person did not agree to paste in a password field".into());
+        }
+        if !menu {
+            return if self.moved(&field, true, target) {
+                Err(MOVED.into())
+            } else {
+                Ok(None)
+            };
+        }
+        let press = |keys: &[&str]| -> Vec<plan::PlannedEvent> {
+            let down = keys.iter().map(|k| plan::PlannedEvent::KeyDown { key: (*k).into() });
+            let up = keys
+                .iter()
+                .rev()
+                .map(|k| plan::PlannedEvent::KeyUp { key: (*k).into() });
+            down.chain(up).collect()
+        };
+        if self.b.input.command(at, false) == Command::Paste {
+            self.post(c, &press(&["escape"]), target)?;
+            std::thread::sleep(FOCUS_SETTLE);
+        }
+        if self.moved(&field, true, target) {
+            return Err(MOVED.into());
+        }
+        self.post(c, &press(&["control", "v"]), target).map(Some)
+    }
+
     /// Where a command's pointer goes on screen, from its batch frame's mapping.
     fn screen_point(&self, c: &WireCommand) -> Option<[f64; 2]> {
         let line = lines::parse(&c.line).ok()?;
@@ -1063,6 +1190,9 @@ impl<T: Transport> Client<T> {
         }
         if !self.still_in_field(&line) {
             return Err("bad_command: focus left the text field; look at the screen and click the field again".into());
+        }
+        if let Some(done) = self.runs_menu(c, &line, &events, target)? {
+            return Ok(done);
         }
         let Line::Type { text } = &line else {
             if enters_text(&line) {
@@ -1369,6 +1499,19 @@ impl<T: Transport> Client<T> {
                 AxAction::Insert(_) => "insert",
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
+        }
+        let behind = self.behind.take();
+        if action == AxAction::Press {
+            let names = [&current.title, &current.label];
+            if names.iter().any(|n| n.as_deref().is_some_and(backend::is_paste)) {
+                if let Some(done) = self.may_paste(c, None, behind, Some(target))? {
+                    return Ok(done);
+                }
+            } else if behind.is_some() && names.iter().all(|n| n.is_none()) {
+                return Err(format!(
+                    "bad_command: cannot tell whether this menu command pastes; {BY_HAND}"
+                ));
+            }
         }
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))

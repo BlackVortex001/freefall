@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
-use freefall_client_core::backend::{Field, FocusRead, Input, Secret};
+use freefall_client_core::backend::{Command, Field, FocusRead, Input, Secret, is_paste};
 use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::{Mode, Point};
@@ -21,15 +21,19 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Ole::{SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound};
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern, UIA_ButtonControlTypeId,
+    UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_SplitButtonControlTypeId, UIA_ValuePatternId,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GUITHREADINFO, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId,
-    PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG,
-    SendMessageTimeoutW, WM_GETTEXTLENGTH, WindowFromPoint,
+    GA_ROOT, GUI_INMENUMODE, GUI_POPUPMENUMODE, GUITHREADINFO, GetAncestor, GetCursorPos, GetForegroundWindow,
+    GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXTLENGTH, WindowFromPoint,
 };
 
 use super::{monitor, probe};
@@ -51,6 +55,35 @@ pub struct WinInput {
     looked_at: Option<isize>,
     /// Names cells for this run only: a name tells nothing about the workbook.
     cells: RandomState,
+}
+
+/// Reads what an app says of its controls on a thread of its own: an app that
+/// hangs must not delay a stop. None: no answer in time.
+fn ask_app<T: Send + 'static>(read: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    if READS.load(Ordering::Relaxed) >= 4 {
+        return None;
+    }
+    READS.fetch_add(1, Ordering::Relaxed);
+    let (tx, answer) = channel();
+    std::thread::spawn(move || {
+        // SAFETY: this thread's own COM apartment, released below.
+        if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok() {
+            let _ = tx.send(read());
+            // SAFETY: pairs the CoInitializeEx above; no COM object is left.
+            unsafe { CoUninitialize() };
+        }
+        READS.fetch_sub(1, Ordering::Relaxed);
+    });
+    answer.recv_timeout(FIELD_ANSWERS).ok()?
+}
+
+/// The window input goes to: the target's control, or the one in front.
+fn input_window(mode: Mode, target: Option<TargetBinding>) -> Option<HWND> {
+    match (mode, target) {
+        (Mode::Background, Some(t)) => focus_window(t).ok(),
+        // SAFETY: a plain read.
+        _ => Some(unsafe { GetForegroundWindow() }).filter(|h| !h.is_invalid()),
+    }
 }
 
 /// Field reads an app has not answered yet: past a few, no more are started.
@@ -416,67 +449,98 @@ impl Input for WinInput {
     }
 
     fn field(&mut self, mode: Mode, target: Option<TargetBinding>) -> Field {
-        let window = match (mode, target) {
-            (Mode::Background, Some(t)) => focus_window(t).ok().map(|h| h.0 as isize),
-            // SAFETY: a plain read.
-            _ => Some(unsafe { GetForegroundWindow() }.0 as isize),
-        };
-        let unknown = Field {
-            secret: Secret::Unknown,
-            window: window.unwrap_or(0),
-            id: Vec::new(),
-        };
-        if unknown.window == 0 || READS.load(Ordering::Relaxed) >= 4 {
-            return unknown;
-        }
+        let window = input_window(mode, target).map(|h| h.0 as isize);
         self.looked_at = window.filter(|_| mode == Mode::Background);
-        READS.fetch_add(1, Ordering::Relaxed);
-        let of = (mode == Mode::Background).then_some(unknown.window);
-        let (tx, read) = channel();
-        // Its own thread, as in `read_focus`: an app that hangs must not
-        // delay a stop.
-        std::thread::spawn(move || {
-            // SAFETY: this thread's own COM apartment, released below.
-            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok() {
-                let _ = tx.send(secret_and_id(of));
-                // SAFETY: pairs the CoInitializeEx above; no COM object is left.
-                unsafe { CoUninitialize() };
+        let of = self.looked_at;
+        field_in(window, move |uia| match of {
+            // SAFETY: COM is initialized on the reading thread; a plain read.
+            Some(h) => unsafe { uia.ElementFromHandle(probe::hwnd(h)) },
+            // SAFETY: as above.
+            None => unsafe { uia.GetFocusedElement() },
+        })
+    }
+
+    fn field_at(&mut self, mode: Mode, target: Option<TargetBinding>, at: Point) -> Field {
+        let at = pixel(at);
+        let window = match mode {
+            Mode::Background => input_window(mode, target),
+            // SAFETY: plain window reads.
+            _ => Some(unsafe { GetAncestor(WindowFromPoint(at), GA_ROOT) }).filter(|h| !h.is_invalid()),
+        };
+        field_in(window.map(|h| h.0 as isize), move |uia| {
+            // SAFETY: COM is initialized on the reading thread; plain reads.
+            unsafe {
+                let hit = uia.ElementFromPoint(at)?;
+                // A password box may hold parts of its own: the box counts.
+                let walker = uia.ControlViewWalker()?;
+                let mut above = hit.clone();
+                for _ in 0..4 {
+                    if above.CurrentIsPassword()?.as_bool() {
+                        return Ok(above);
+                    }
+                    let Ok(parent) = walker.GetParentElement(&above) else {
+                        break;
+                    };
+                    above = parent;
+                }
+                Ok(hit)
             }
-            READS.fetch_sub(1, Ordering::Relaxed);
+        })
+    }
+
+    fn command(&mut self, at: Option<Point>, menu: bool) -> Command {
+        let menu = menu || in_menu();
+        let at = at.map(pixel);
+        let name = ask_app(move || {
+            // SAFETY: COM is initialized on the reading thread; plain reads.
+            unsafe {
+                let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+                let mut item = match at {
+                    Some(at) => uia.ElementFromPoint(at),
+                    None => uia.GetFocusedElement(),
+                }
+                .ok()?;
+                // The hit may be the text or picture inside the item.
+                let walker = uia.ControlViewWalker().ok()?;
+                for _ in 0..3 {
+                    let kind = item.CurrentControlType().ok()?;
+                    if [
+                        UIA_MenuItemControlTypeId,
+                        UIA_ButtonControlTypeId,
+                        UIA_SplitButtonControlTypeId,
+                    ]
+                    .contains(&kind)
+                    {
+                        break;
+                    }
+                    if !item.CurrentName().ok()?.is_empty() && is_paste(&item.CurrentName().ok()?.to_string()) {
+                        break;
+                    }
+                    let Ok(parent) = walker.GetParentElement(&item) else {
+                        break;
+                    };
+                    item = parent;
+                }
+                let kind = item.CurrentControlType().ok()?;
+                Some((kind, item.CurrentName().ok()?.to_string()))
+            }
         });
-        match read.recv_timeout(FIELD_ANSWERS) {
-            Ok(Ok((secret, id))) => Field {
-                secret: if secret { Secret::Yes } else { Secret::No },
-                id,
-                ..unknown
-            },
-            _ => unknown,
+        match name {
+            // The words "Paste ..." of a page or a document are no command.
+            Some((kind, name))
+                if is_paste(&name) && kind != UIA_DocumentControlTypeId && kind != UIA_EditControlTypeId =>
+            {
+                Command::Paste
+            }
+            Some((_, name)) if !(menu && name.is_empty()) => Command::Other,
+            _ if menu => Command::Unknown,
+            _ => Command::Other,
         }
     }
 
     fn cell(&mut self, mode: Mode, target: Option<TargetBinding>) -> Option<String> {
-        let window = match (mode, target) {
-            (Mode::Background, Some(t)) => focus_window(t).ok()?,
-            // SAFETY: a plain read.
-            _ => unsafe { GetForegroundWindow() },
-        };
-        let sheet = super::excel::sheet_window(window)?.0 as isize;
-        if READS.load(Ordering::Relaxed) >= 4 {
-            return None;
-        }
-        let (tx, read) = channel();
-        READS.fetch_add(1, Ordering::Relaxed);
-        // Its own thread, as in `field`.
-        std::thread::spawn(move || {
-            // SAFETY: this thread's own COM apartment, released below.
-            if unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok() {
-                let _ = tx.send(super::excel::active_cell(sheet));
-                // SAFETY: pairs the CoInitializeEx above; no COM object is left.
-                unsafe { CoUninitialize() };
-            }
-            READS.fetch_sub(1, Ordering::Relaxed);
-        });
-        let address = read.recv_timeout(FIELD_ANSWERS).ok()?.ok()?;
+        let sheet = super::excel::sheet_window(input_window(mode, target)?)?.0 as isize;
+        let address = ask_app(move || super::excel::active_cell(sheet).ok())?;
         Some(format!("{:016x}", self.cells.hash_one((sheet, address))))
     }
 
@@ -525,21 +589,66 @@ impl Input for WinInput {
 /// How long an app has to say what its field is.
 const FIELD_ANSWERS: Duration = Duration::from_millis(300);
 
-/// Whether the field with keyboard focus (or the control `of`) hides what is
-/// typed, and which one it is. Any step that fails is an error, never a no.
-fn secret_and_id(of: Option<isize>) -> windows::core::Result<(bool, Vec<i32>)> {
+/// The field `find` gives, in `window`. Unknown when any step fails.
+fn field_in(
+    window: Option<isize>,
+    find: impl FnOnce(&IUIAutomation) -> windows::core::Result<IUIAutomationElement> + Send + 'static,
+) -> Field {
+    let unknown = Field {
+        secret: Secret::Unknown,
+        window: window.unwrap_or(0),
+        id: Vec::new(),
+    };
+    if unknown.window == 0 {
+        return unknown;
+    }
+    let read = move || {
+        // SAFETY: COM is initialized on the reading thread.
+        let uia: IUIAutomation = unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }.ok()?;
+        secret_and_id(&find(&uia).ok()?).ok()?
+    };
+    match ask_app(read) {
+        Some((secret, id)) => Field {
+            secret: if secret { Secret::Yes } else { Secret::No },
+            id,
+            ..unknown
+        },
+        None => unknown,
+    }
+}
+
+fn pixel(at: Point) -> POINT {
+    POINT {
+        x: at.x.floor() as i32,
+        y: at.y.floor() as i32,
+    }
+}
+
+/// Whether the window in front shows a classic menu, whatever UI Automation says.
+fn in_menu() -> bool {
+    let mut gui = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain queries; fills one struct.
+    unsafe { GetGUIThreadInfo(GetWindowThreadProcessId(GetForegroundWindow(), None), &mut gui) }.is_ok()
+        && (gui.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)).0 != 0
+}
+
+/// Whether a field hides what is typed, and which one it is. Any step that
+/// fails is an error, never a no; a menu is no field: None.
+fn secret_and_id(field: &IUIAutomationElement) -> windows::core::Result<Option<(bool, Vec<i32>)>> {
     // SAFETY: COM is initialized on this thread; plain property reads. The
     // array is ours: read within its bounds, then freed.
     unsafe {
-        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-        let field = match of {
-            Some(h) => uia.ElementFromHandle(probe::hwnd(h))?,
-            None => uia.GetFocusedElement()?,
-        };
+        let kind = field.CurrentControlType()?;
+        if kind == UIA_MenuItemControlTypeId || kind == UIA_MenuControlTypeId {
+            return Ok(None);
+        }
         let secret = field.CurrentIsPassword()?.as_bool();
         // Some controls have no identity: text may still go there, but no yes.
         let Ok(array) = field.GetRuntimeId() else {
-            return Ok((secret, Vec::new()));
+            return Ok(Some((secret, Vec::new())));
         };
         let read = || -> windows::core::Result<Vec<i32>> {
             (SafeArrayGetLBound(array, 1)?..=SafeArrayGetUBound(array, 1)?)
@@ -552,7 +661,7 @@ fn secret_and_id(of: Option<isize>) -> windows::core::Result<(bool, Vec<i32>)> {
         };
         let id = read();
         let _ = SafeArrayDestroy(array);
-        Ok((secret, id?))
+        Ok(Some((secret, id?)))
     }
 }
 
@@ -631,7 +740,14 @@ mod tests {
             std::thread::spawn(move || {
                 // SAFETY: this thread's own COM apartment, kept to its end.
                 let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-                let _ = tx.send(secret_and_id(Some(of)).ok());
+                let said = || -> windows::core::Result<Option<(bool, Vec<i32>)>> {
+                    // SAFETY: COM is initialized just above; a plain read.
+                    unsafe {
+                        let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
+                        secret_and_id(&uia.ElementFromHandle(probe::hwnd(of))?)
+                    }
+                };
+                let _ = tx.send(said().ok().flatten());
             });
             let end = std::time::Instant::now() + Duration::from_secs(if answers { 10 } else { 1 });
             while std::time::Instant::now() < end {

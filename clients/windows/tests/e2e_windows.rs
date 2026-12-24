@@ -517,3 +517,90 @@ fn drive_holds_are_tracked_released_and_kept_on_the_target() {
     );
     assert!(b.input.held().is_empty(), "nothing went down");
 }
+
+/// The real menu of a real password box: the box behind it, its Paste, and
+/// no answer that could pass for an ordinary field. Paste is never run.
+#[test]
+fn the_menu_of_a_password_box_is_read() {
+    if !enabled() {
+        return;
+    }
+    use freefall_client_core::backend::{Command as Runs, Secret};
+    use freefall_client_core::lines::Button;
+    use freefall_client_core::plan::PlannedEvent;
+    use freefall_client_core::protocol::Point;
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect};
+    use windows::core::w;
+    win::init().unwrap();
+    let _fx = fixture();
+    let mut b = win::backends(None, false).unwrap();
+    let rect = |h: HWND| {
+        let mut r = RECT::default();
+        // SAFETY: a plain query that fills one struct.
+        unsafe { GetWindowRect(h, &mut r) }.unwrap();
+        r
+    };
+    // SAFETY: plain window queries.
+    let (plain, secret) = unsafe {
+        let main = FindWindowW(w!("FreefallFixture"), None).unwrap();
+        let first = FindWindowExW(Some(main), None, w!("EDIT"), None).unwrap();
+        (first, FindWindowExW(Some(main), Some(first), w!("EDIT"), None).unwrap())
+    };
+    let middle = |r: RECT| Point {
+        x: f64::from(r.left + r.right) / 2.0,
+        y: f64::from(r.top + r.bottom) / 2.0,
+    };
+    let (plain, secret) = (middle(rect(plain)), middle(rect(secret)));
+    // The first reads start UI Automation and may be late: then unknown.
+    let mut look = |at: Point| {
+        for _ in 0..20 {
+            let f = b.input.field_at(Mode::Drive, None, at);
+            if f.secret != Secret::Unknown {
+                return f;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("the field was never read");
+    };
+    assert_eq!(look(plain).secret, Secret::No);
+    let box_ = look(secret);
+    assert_eq!(box_.secret, Secret::Yes);
+    let at = |p: Point, button| {
+        [
+            PlannedEvent::MouseMove { x: p.x, y: p.y },
+            PlannedEvent::MouseDown { button },
+            PlannedEvent::MouseUp { button },
+        ]
+    };
+    b.input.post(&at(secret, Button::Left), Mode::Drive, None).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        b.input.field(Mode::Drive, None),
+        box_,
+        "the same field by focus and by point"
+    );
+    b.input.post(&at(secret, Button::Right), Mode::Drive, None).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    // SAFETY: a plain window query.
+    let menu = rect(unsafe { FindWindowW(w!("#32768"), None) }.expect("the menu opened"));
+    let runs: Vec<Runs> = (menu.top + 6..menu.bottom)
+        .step_by(12)
+        .map(|y| {
+            let p = Point {
+                x: f64::from(menu.left + menu.right) / 2.0,
+                y: f64::from(y),
+            };
+            b.input.command(Some(p), true)
+        })
+        .collect();
+    let escape = [
+        PlannedEvent::KeyDown { key: "escape".into() },
+        PlannedEvent::KeyUp { key: "escape".into() },
+    ];
+    b.input.post(&escape, Mode::Drive, None).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(runs.contains(&Runs::Paste), "{runs:?}");
+    assert!(runs.contains(&Runs::Other), "{runs:?}");
+    assert_eq!(b.input.field(Mode::Drive, None), box_, "the focus is back in the box");
+}

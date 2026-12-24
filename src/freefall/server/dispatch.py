@@ -404,7 +404,14 @@ NAME_HINT = (
     "or do the job another way."
 )
 # The Windows app could not tell where the text would go (clients/core/src/session.rs).
-FIELD_REFUSED = ("bad_command: cannot tell whether this is a password field", "bad_command: Tab did not move the focus")
+FIELD_REFUSED = (
+    "bad_command: cannot tell whether this is a password field",
+    "bad_command: Tab did not move the focus",
+    "bad_command: cannot tell whether this menu command pastes",
+    "bad_command: cannot tell where this would paste",
+    "bad_command: a menu may be open, so nothing was typed",
+    "bad_command: the clipboard history is for the person only",
+)
 FIELD_HINT = (
     "look at which field has focus and at what it already holds, click the right one, and type only what is "
     "missing. If it stays refused, ask the user to type it."

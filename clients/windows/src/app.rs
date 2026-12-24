@@ -1326,6 +1326,7 @@ mod tests {
                 false,
             ),
             ("Type in a password field", false),
+            ("Paste in a password field", false),
         ] {
             assert_eq!(grant(summary, r"C:\Office\EXCEL.EXE").is_some(), may, "{summary}");
             // S3: in a browser, a mail or a chat, each Return is asked.

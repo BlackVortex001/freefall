@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use freefall_client_core::backend::{AxAction, Field, Input, Secret};
+use freefall_client_core::backend::{AxAction, Command, Field, Input, Secret};
 use freefall_client_core::fakes::{self, FakeHandles};
 use freefall_client_core::media;
 use freefall_client_core::plan::PlannedEvent;
@@ -999,6 +999,142 @@ fn typed(answer: bool, fields: &[Field], line: &str) -> (bool, String, usize, St
         .collect();
     let error = r[0]["error"].as_str().unwrap_or_default().to_string();
     (r[0]["ok"] == json!(true), text, asked.get(), error)
+}
+
+/// A Drive session where a menu may paste. Gives, per line: done, what was
+/// posted for it, the error; and the questions asked.
+fn pasting(
+    answer: bool,
+    under: Field,
+    fields: &[Field],
+    commands: &[Command],
+    lines: &[&str],
+) -> (Vec<(bool, String, String)>, usize) {
+    let (client_end, brain_end) = mem_pair();
+    let (backends, h) = fakes::backends(None);
+    let mut cfg = ClientConfig::new("freefall-windows/0.1");
+    cfg.mode = Mode::Drive;
+    cfg.drive_consent = true;
+    cfg.platform = Some("windows".into());
+    cfg.confirm = ConfirmPolicy::Ask;
+    let mut brain = Brain(brain_end);
+    brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+    let mut c = Client::new(cfg, client_end, backends);
+    let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = asked.clone();
+    c.set_confirm_asker(Box::new(move |r| {
+        assert_eq!(r.summary, "Paste in a password field");
+        count.set(count.get() + 1);
+        Some(answer)
+    }));
+    c.start(Duration::from_secs(1)).unwrap();
+    assert!(c.capture_once().unwrap());
+    while !brain.idle() {}
+    *h.under.borrow_mut() = under;
+    h.fields.borrow_mut().extend(fields.iter().cloned());
+    h.commands.borrow_mut().extend(commands.iter().copied());
+    let done = lines
+        .iter()
+        .map(|line| {
+            let before = h.posted.borrow().len();
+            let r = command(&mut brain, &mut c, json!([cmd("c1", line)]));
+            let posted: Vec<String> = h.posted.borrow()[before..]
+                .iter()
+                .filter_map(|(_, e)| match e {
+                    PlannedEvent::MouseDown { button } => Some(format!("{button:?}").to_lowercase()),
+                    PlannedEvent::KeyDown { key } => Some(key.clone()),
+                    PlannedEvent::Unicode { text } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect();
+            let error = r[0]["error"].as_str().unwrap_or_default().to_string();
+            (r[0]["ok"] == json!(true), posted.join(" "), error)
+        })
+        .collect();
+    (done, asked.get())
+}
+
+#[test]
+fn a_menu_pastes_only_into_a_field_that_was_looked_at() {
+    use Command::{Other, Paste, Unknown};
+    let (no, yes, lost) = (field(Secret::No, 1), field(Secret::Yes, 1), field(Secret::Unknown, 1));
+    let menu = ["click 10 20 right", "click 30 40"];
+    let last = |answer, under: &Field, fields: &[Field], commands: &[Command], lines: &[&str]| {
+        let (mut done, asked) = pasting(answer, under.clone(), fields, commands, lines);
+        let (ok, posted, error) = done.pop().unwrap();
+        assert!(ok || !error.is_empty());
+        (ok, posted, asked)
+    };
+    let refused = |asked| (false, String::new(), asked);
+    // An ordinary field: once, no question.
+    let one = std::slice::from_ref(&no);
+    assert_eq!(last(false, &no, one, &[Paste], &menu), (true, "left".into(), 0));
+    // A password: its own question, then only into that very field.
+    let same = [yes.clone(), yes.clone(), yes.clone()];
+    assert_eq!(last(false, &yes, &same, &[Paste], &menu), refused(1));
+    assert_eq!(
+        last(true, &yes, &same, &[Paste, Other], &menu),
+        (true, "control v".into(), 1)
+    );
+    assert_eq!(
+        last(true, &yes, &same, &[Paste, Paste], &menu),
+        (true, "escape control v".into(), 1),
+        "the menu is still open: closed first"
+    );
+    for other in [
+        field(Secret::Yes, 2),
+        no.clone(),
+        Field {
+            id: vec![7],
+            ..yes.clone()
+        },
+        Field {
+            id: vec![],
+            ..yes.clone()
+        },
+    ] {
+        let moved = [yes.clone(), other.clone(), other.clone(), other];
+        assert_eq!(last(true, &yes, &moved, &[Paste, Other], &menu), refused(1));
+    }
+    // The window changed while the menu was open.
+    assert_eq!(last(true, &no, &[field(Secret::No, 2)], &[Paste], &menu), refused(0));
+    // Nobody can tell the field, or the command.
+    assert_eq!(last(true, &lost, one, &[Paste], &menu), refused(0));
+    assert_eq!(last(true, &no, one, &[Unknown], &menu), refused(0));
+    // Other commands of a menu run as before, and end it.
+    assert_eq!(last(true, &yes, &[], &[Other], &menu), (true, "left".into(), 0));
+    // By the keyboard: the focused item, its letter, clipboard history.
+    let keys = |key| ["click 10 20 right", key];
+    assert_eq!(last(false, &yes, &same, &[Paste], &keys("press return")), refused(1));
+    assert_eq!(last(true, &no, &[], &[], &keys("press p")), refused(0));
+    assert_eq!(last(true, &no, &[], &[], &keys(r#"type "p""#)), refused(0));
+    assert_eq!(
+        last(true, &no, &[], &[], &["click 10 20 right", "press escape", "press p"]),
+        (true, "p".into(), 0)
+    );
+    assert_eq!(last(true, &no, &[], &[], &["press win+v"]), refused(0));
+    // Shift+F10 opens the menu of what has focus.
+    let f10 = ["press shift+f10", "click 30 40"];
+    assert_eq!(
+        last(false, &no, &[yes.clone(), yes.clone()], &[Paste], &f10),
+        refused(1)
+    );
+    // A Paste button, no menu seen opening: the field with focus.
+    assert_eq!(
+        last(true, &no, one, &[Paste], &["click 30 40"]),
+        (true, "left".into(), 0)
+    );
+    assert_eq!(last(false, &no, &same, &[Paste], &["click 30 40"]), refused(1));
+    assert_eq!(
+        last(
+            true,
+            &no,
+            &[lost.clone(), lost.clone(), lost.clone()],
+            &[Paste],
+            &["click 30 40"]
+        ),
+        refused(0)
+    );
 }
 
 /// A text this task already typed goes only into a cell known to be another.

@@ -7,10 +7,10 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::mpsc::channel;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Field, FocusRead, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Command, Field, FocusRead, Frame, Input};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
-use crate::protocol::{AxElement, DisplayInfo, Mode};
+use crate::protocol::{AxElement, DisplayInfo, Mode, Point};
 
 /// 1280x800 JPEG: white, a blue button-sized block in the middle.
 pub const FIXTURE_JPEG: &[u8] = include_bytes!("../fixtures/frame.jpg");
@@ -111,6 +111,10 @@ pub struct FakeInput {
     pub fail_after: Rc<RefCell<Option<usize>>>,
     /// Answers to `field`, in order; then an ordinary field.
     pub fields: Rc<RefCell<VecDeque<Field>>>,
+    /// The answer to `field_at`.
+    pub under: Rc<RefCell<Field>>,
+    /// Answers to `command`, in order; then another command than Paste.
+    pub commands: Rc<RefCell<VecDeque<Command>>>,
     /// The spreadsheet cell text goes into.
     pub cell: Rc<RefCell<Option<String>>>,
     /// The text field with keyboard focus, for `read_focus`.
@@ -127,6 +131,12 @@ impl Input for FakeInput {
     }
     fn field(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Field {
         self.fields.borrow_mut().pop_front().unwrap_or_default()
+    }
+    fn field_at(&mut self, _mode: Mode, _target: Option<TargetBinding>, _at: Point) -> Field {
+        self.under.borrow().clone()
+    }
+    fn command(&mut self, _at: Option<Point>, _menu: bool) -> Command {
+        self.commands.borrow_mut().pop_front().unwrap_or_default()
     }
     fn cell(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> Option<String> {
         self.cell.borrow().clone()
@@ -213,6 +223,8 @@ pub struct FakeHandles {
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
     pub fields: Rc<RefCell<VecDeque<Field>>>,
+    pub under: Rc<RefCell<Field>>,
+    pub commands: Rc<RefCell<VecDeque<Command>>>,
     pub cell: Rc<RefCell<Option<String>>>,
     pub focus: Rc<RefCell<Option<String>>>,
     pub opened: Rc<RefCell<Vec<crate::open::OpenTarget>>>,
@@ -245,6 +257,8 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
         fields: input.fields.clone(),
+        under: input.under.clone(),
+        commands: input.commands.clone(),
         cell: input.cell.clone(),
         focus: input.focus.clone(),
         opened: input.opened.clone(),
