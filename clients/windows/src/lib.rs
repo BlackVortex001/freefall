@@ -28,7 +28,9 @@ pub mod hooks;
 pub mod keys;
 pub mod lang;
 pub mod pill;
+pub mod saved;
 pub mod uia;
+pub mod update;
 pub mod winlist;
 
 #[cfg(windows)]

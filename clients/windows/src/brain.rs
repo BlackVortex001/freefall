@@ -70,6 +70,31 @@ pub fn chatgpt_command(python: &Path, action: &str) -> Command {
     cmd
 }
 
+/// `freefall update check`, or `download` into `to`, with the bundled Python,
+/// for the installed `version`.
+/// The test feed is for the tests of that code: never for an installer.
+pub fn update_command(python: &Path, version: &str, to: Option<&Path>) -> Command {
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-B", "-m", "freefall.cli", "update"])
+        .arg(if to.is_some() { "download" } else { "check" })
+        .args(["--json", "--platform", "windows-x64", "--current", version])
+        .env_remove("FREEFALL_UPDATE_TEST_FEED")
+        .env_remove("FREEFALL_UPDATE_TEST_KEYS")
+        // Settings that make OpenSSL load other code or trust other authorities.
+        .env_remove("OPENSSL_CONF")
+        .env_remove("OPENSSL_MODULES")
+        .env_remove("OPENSSL_ENGINES")
+        .env_remove("SSL_CERT_FILE")
+        .env_remove("SSL_CERT_DIR")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(dir) = to {
+        cmd.arg("--to").arg(dir);
+    }
+    cmd
+}
+
 /// Whether something accepts connections at `addr`.
 pub fn listening(addr: SocketAddr) -> bool {
     TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok()

@@ -21,6 +21,8 @@ pub enum Phase {
     Held,
     /// Live voice is on and nothing else shows.
     Live,
+    /// The finished task gets a name, to be saved.
+    Naming,
     /// A question with a countdown (its text is in the window state).
     Confirm,
     Done {
@@ -69,6 +71,24 @@ impl Pill {
         if let Some(l) = self.live.as_mut() {
             l.2 = off;
         }
+    }
+
+    /// A last word that is no task's result.
+    pub fn say(&mut self, text: &str) {
+        self.phase = Phase::Done { ok: true };
+        self.reply = Some(tr(text).into());
+        self.line = None;
+    }
+
+    /// Ask for the name of the task to save, or again when `why` it cannot be.
+    pub fn name(&mut self, why: &str) {
+        self.phase = Phase::Naming;
+        self.line = (!why.is_empty()).then(|| why.into());
+    }
+
+    /// The field is for typing: a correction or a name.
+    pub fn types(&self) -> bool {
+        self.waits() || self.phase == Phase::Naming
     }
 
     fn rest(&self) -> Phase {
@@ -194,6 +214,9 @@ impl Pill {
     }
 
     fn finish(&mut self) {
+        if self.phase == Phase::Naming {
+            return; // the brain only went back to listening
+        }
         if self.held.is_some() {
             self.phase = Phase::Held; // only the correction failed (nothing heard)
             return;
@@ -250,6 +273,7 @@ impl Pill {
                 None if self.held == Some(true) => ("On hold until the mouse rests", mic),
                 None => ("On hold", mic),
             },
+            Phase::Naming => (self.line.as_deref().unwrap_or("Name this task to run it again"), ""),
             // What the model answered is shown as it is.
             Phase::Done { .. } => {
                 let reply = self.reply.as_deref().unwrap_or_default();
@@ -315,6 +339,22 @@ mod tests {
         p.work("y", "");
         p.on(&line("Error: No speech heard"));
         assert_eq!(p.phase, Phase::Done { ok: false }, "no end of task needed");
+    }
+
+    #[test]
+    fn a_name_is_asked_until_it_is_saved() {
+        let mut p = Pill::default();
+        p.work("open youtube", "");
+        p.on(&line("Done: open youtube"));
+        p.on(&ToUi::Idle);
+        p.name("");
+        p.on(&ToUi::Status("Listening".into()));
+        p.on(&ToUi::Idle);
+        assert!(p.phase == Phase::Naming && p.types() && !p.busy() && p.linger().is_none());
+        p.name("Give it a name.");
+        assert_eq!(p.text().0, "Give it a name.");
+        p.say("Saved.");
+        assert_eq!((p.phase, p.text().0.as_str()), (Phase::Done { ok: true }, "Saved."));
     }
 
     #[test]

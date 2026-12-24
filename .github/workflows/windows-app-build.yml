@@ -63,6 +63,8 @@ jobs:
           Get-Content shots-err.txt
           if ($p.ExitCode -ne 0) { throw ("freefall-app ended with 0x{0:X8}" -f $p.ExitCode) }
           Get-ChildItem shots -Recurse
+          cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --lib win::update
+          if ($LASTEXITCODE -ne 0) { throw "the update tests failed" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: Freefall-windows-shots
@@ -123,7 +125,9 @@ jobs:
           if ($msi.Count -ne 1) { throw "expected one built MSI, found $($msi.Count)" }
           python -I scripts/ci/check_msi.py tables $msi[0].FullName
           if ($LASTEXITCODE -ne 0) { throw "the MSI is incomplete (see above)" }
-          clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName
+          # Locked as the Update button locks it (win/update.rs): the installer must still read it.
+          $lock = [IO.File]::Open($msi[0].FullName, "Open", "Read", "Read")
+          try { clients/windows/packaging/check-msi.ps1 -Msi $msi[0].FullName } finally { $lock.Dispose() }
       - name: The app starts and stays open
         shell: pwsh
         run: |
@@ -149,4 +153,4 @@ jobs:
           retention-days: 14
       - name: Launcher tests on real Windows (open)
         shell: bash
-        run: cargo test --manifest-path clients/Cargo.toml -p freefall-windows --lib win::launch -- --nocapture
+        run: cargo test --manifest-path clients/Cargo.toml -p freefall-windows --lib -- win::launch win::update --nocapture

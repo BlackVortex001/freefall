@@ -117,6 +117,8 @@ struct Hold {
 
 /// The mouse rests this long before a task held by its movement goes on.
 const REST: Duration = Duration::from_secs(2);
+/// Time for a typed Tab to move the focus.
+const FOCUS_SETTLE: Duration = Duration::from_millis(60);
 const TAKEN_BACK: &str = "bad_command: interrupted by the user";
 
 const KEEP_FRAMES: usize = 16;
@@ -753,7 +755,35 @@ impl<T: Transport> Client<T> {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
+        let Line::Type { text } = &line else {
+            return self.post(c, &events, target);
+        };
+        // A typed Tab can move into a password field: each part is looked at
+        // once the one before it has moved the focus.
+        let mut done = Ok(json!({ "via": "noop" }));
+        for (i, part) in text.split_inclusive('\t').enumerate() {
+            if i > 0 {
+                std::thread::sleep(FOCUS_SETTLE);
+            }
+            if part != "\t" && self.b.input.password_focused(self.cfg.mode, target) {
+                let summary = "Type in a password field".into();
+                if !self.agreed("type-password", summary)? {
+                    return Err("bad_command: the person did not agree to type in a password field".into());
+                }
+            }
+            let part = Line::Type { text: part.into() };
+            done = Ok(self.post(c, &plan::plan(&part, &mapping)?, target)?);
+        }
+        done
+    }
+
+    fn post(
+        &mut self,
+        c: &WireCommand,
+        events: &[plan::PlannedEvent],
+        target: Option<TargetBinding>,
+    ) -> Result<Value, String> {
+        match self.b.input.post(events, self.cfg.mode, target) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
@@ -765,7 +795,7 @@ impl<T: Transport> Client<T> {
                 if self.cfg.platform.as_deref() == Some("windows")
                     && self.cfg.mode == Mode::Background
                     && e == "off_target_window"
-                    && let Some(hint) = refusal_hint(&events)
+                    && let Some(hint) = refusal_hint(events)
                 {
                     self.refusals.push(InputRefusal {
                         cmd_id: c.cmd_id.clone(),
@@ -887,22 +917,7 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: open works in Drive mode only".into());
         }
         if let OpenTarget::Link { url, host } = &target {
-            let ask = ConfirmRequest {
-                confirm_id: "open-link".into(),
-                cmd_id: None,
-                summary: format!("Open {host} ({url})"),
-                countdown_s: 15.0,
-            };
-            // What the person did before the question still counts as usual.
-            if self.poll_user()? != Decision::Ignore || self.stopped {
-                return Err(TAKEN_BACK.into());
-            }
-            let mut yes = self.cfg.confirm == ConfirmPolicy::Ask && self.ask(&ask)?;
-            // Moving to Now and clicking it are the answer, not a takeover;
-            // An Esc while the question was up still interrupts.
-            if self.escape_since()? {
-                yes = false;
-            }
+            let yes = self.agreed("open-link", format!("Open {host} ({url})"))?;
             self.log.push(format!("open link {yes}: {url}"));
             if !yes {
                 return Err("bad_command: the person did not agree to open this link".into());
@@ -910,6 +925,24 @@ impl<T: Transport> Client<T> {
         }
         let opened = self.b.input.open(&target)?;
         Ok(json!({ "via": "workspace", "open": target.kind(), "opened_app": opened }))
+    }
+
+    /// A question of this client's own. Only a yes counts, never a policy.
+    fn agreed(&mut self, id: &str, summary: String) -> Result<bool, String> {
+        let ask = ConfirmRequest {
+            confirm_id: id.into(),
+            cmd_id: None,
+            summary,
+            countdown_s: 15.0,
+        };
+        // What the person did before the question still counts as usual.
+        if self.poll_user()? != Decision::Ignore || self.stopped {
+            return Err(TAKEN_BACK.into());
+        }
+        let yes = self.cfg.confirm == ConfirmPolicy::Ask && self.ask(&ask)?;
+        // Moving to Now and clicking it are the answer, not a takeover;
+        // an Esc while the question was up still interrupts.
+        Ok(!self.escape_since()? && yes)
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {

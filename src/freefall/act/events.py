@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass, field
 
 from ..commands import Command
-from .keys import KEY_CODES, MODIFIERS, flags_for
+from .keys import KEY_CODES, MEDIA_KEYS, MODIFIERS, flags_for
 from .mapping import Mapping
 
 
@@ -43,7 +43,8 @@ class OSEvent:
                 code = f"0x{vk:02x}" if vk is not None else "none"
                 return f"{self.kind}({self.key}={code})"
             fl = f" flags=0x{self.flags:x}" if self.flags else ""
-            return f"{self.kind}({self.key}=0x{self.keycode:02x}){fl}"
+            code = "none" if self.keycode is None and self.key in MEDIA_KEYS else f"0x{self.keycode:02x}"
+            return f"{self.kind}({self.key}={code}){fl}"
         if self.kind == "scroll":
             return f"scroll({self.x:.1f},{self.y:.1f} dx={self.dx} dy={self.dy})"
         if self.kind == "unicode":
@@ -144,8 +145,8 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
             acc |= flags_for([m])
             evs.append(OSEvent("key_down", keycode=KEY_CODES[m], key=m, flags=acc))
         for k in mains:
-            evs.append(OSEvent("key_down", keycode=KEY_CODES[k], key=k, flags=flags))
-            evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=flags))
+            evs.append(OSEvent("key_down", keycode=KEY_CODES.get(k), key=k, flags=flags))
+            evs.append(OSEvent("key_up", keycode=KEY_CODES.get(k), key=k, flags=flags))
         for m in reversed(mods):
             acc &= ~flags_for([m]) | f
             evs.append(OSEvent("key_up", keycode=KEY_CODES[m], key=m, flags=acc))
@@ -168,7 +169,7 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         if k in held.keys:
             return []
         held.keys.append(k)
-        return [OSEvent("key_down", keycode=KEY_CODES[k], key=k, flags=held.flags)]
+        return [OSEvent("key_down", keycode=KEY_CODES.get(k), key=k, flags=held.flags)]
 
     if v == "release":
         k = a["key"]
@@ -177,7 +178,7 @@ def plan_events(cmd: Command, mapping: Mapping | None, held: HeldState) -> list[
         if k not in held.keys:
             return []
         held.keys.remove(k)
-        return [OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=held.flags)]
+        return [OSEvent("key_up", keycode=KEY_CODES.get(k), key=k, flags=held.flags)]
 
     if v == "wait":
         return [OSEvent("sleep", ms=a["ms"])]
@@ -192,5 +193,5 @@ def release_all(held: HeldState) -> list[OSEvent]:
         held.button = None
     while held.keys:
         k = held.keys.pop()
-        evs.append(OSEvent("key_up", keycode=KEY_CODES[k], key=k, flags=held.flags))
+        evs.append(OSEvent("key_up", keycode=KEY_CODES.get(k), key=k, flags=held.flags))
     return evs

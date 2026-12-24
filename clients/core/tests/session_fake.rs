@@ -928,6 +928,51 @@ fn open_runs_in_drive_and_a_link_only_after_a_yes() {
     assert!(h.opened.borrow().is_empty());
 }
 
+/// Text for a password field waits for a yes, also when a typed Tab leads there.
+#[test]
+fn a_password_field_asks_before_typing() {
+    let typed = |answer: bool, passwords: &[bool], line: &str| {
+        let (client_end, brain_end) = mem_pair();
+        let (backends, h) = fakes::backends(None);
+        let mut cfg = ClientConfig::new("freefall-windows/0.1");
+        cfg.mode = Mode::Drive;
+        cfg.drive_consent = true;
+        cfg.confirm = ConfirmPolicy::Ask;
+        let mut brain = Brain(brain_end);
+        brain.say("session.created", json!({"session": "s_1", "brain": "freefall/0.2"}));
+        let mut c = Client::new(cfg, client_end, backends);
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        c.set_confirm_asker(Box::new(move |r| {
+            assert_eq!(r.summary, "Type in a password field");
+            count.set(count.get() + 1);
+            Some(answer)
+        }));
+        c.start(Duration::from_secs(1)).unwrap();
+        assert!(c.capture_once().unwrap());
+        while !brain.idle() {}
+        h.passwords.borrow_mut().extend(passwords);
+        let r = command(&mut brain, &mut c, json!([cmd("c1", line)]));
+        let text: String = h
+            .posted
+            .borrow()
+            .iter()
+            .filter_map(|(_, e)| match e {
+                PlannedEvent::Unicode { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        (r[0]["ok"] == json!(true), text, asked.get())
+    };
+    assert_eq!(typed(true, &[true], r#"type "abc""#), (true, "abc".into(), 1));
+    assert_eq!(typed(false, &[true], r#"type "abc""#), (false, "".into(), 1));
+    assert_eq!(typed(false, &[], r#"type "abc""#), (true, "abc".into(), 0));
+    assert_eq!(
+        typed(false, &[false, true], r#"type "bob\tabc""#),
+        (false, "bob\t".into(), 1)
+    );
+}
+
 /// Clicking Now is the answer, not a takeover; Esc while the question is
 /// up still interrupts, and the command is answered once.
 #[test]

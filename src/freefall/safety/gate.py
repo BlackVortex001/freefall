@@ -1436,7 +1436,9 @@ WINDOWS_SEND_COMBOS = [{"control", "return"}, {"option", "s"}]
 # element (the table element of the last `focus #N` / `type #N`, and the
 # client's `ax_focus` report).
 FOCUS_KEYS = {"return", "space"}
-SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"}
+# Music and sound: they play, pause or change the volume, and nothing else.
+SOUND_KEYS = {"playpause", "nexttrack", "previoustrack", "volumeup", "volumedown", "mute"}
+SAFE_KEYS = {"up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end"} | SOUND_KEYS
 
 
 # Text inputs as the clients report them (macOS AX roles; "field", "combobox"

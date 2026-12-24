@@ -40,9 +40,11 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
 
+from .config import tls_context
+
 # The public repo the releases come from. scripts/export_public.py rewrites
 # it to the repo named by --repo-url.
-FEED_REPO = "walidboulanouar/freefall"
+FEED_REPO = "BlackVortex001/freefall"
 USER_AGENT = "Freefall-update-check"
 TIMEOUT = 10.0  # seconds per connect and per read
 MANIFEST_NAME = "freefall-update.json"
@@ -146,22 +148,13 @@ def default_feed(environ: dict | None = None) -> Feed:
 
 
 # --------------------------------------------------------------------- HTTP
-def _tls_context() -> ssl.SSLContext:
-    try:
-        import certifi
-
-        return ssl.create_default_context(cafile=certifi.where())
-    except ImportError:  # pragma: no cover - certifi is a pinned dependency
-        return ssl.create_default_context()
-
-
 def _open(feed: Feed, url: str, accept: str, timeout: float):
     """GET `url`, following redirects only to allowed hosts. Returns (conn, response)."""
     for _ in range(MAX_REDIRECTS + 1):
         feed.check_url(url)
         parts = urlsplit(url)
         if parts.scheme == "https":
-            conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=_tls_context())
+            conn = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=tls_context())
         else:
             conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout)
         path = parts.path or "/"

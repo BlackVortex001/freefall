@@ -96,6 +96,9 @@ pub const KEY_NAMES: &[&str] = &[
     "rightcontrol",
 ];
 
+/// Music keys (`MEDIA_KEYS` in keys.py). macOS has no key code for them.
+pub const MEDIA_KEYS: &[&str] = &["playpause", "nexttrack", "previoustrack"];
+
 pub const ALIASES: &[(&str, &str)] = &[
     ("command", "cmd"),
     ("meta", "cmd"),
@@ -215,7 +218,7 @@ pub fn normalize_key(name: &str, windows_keys: bool) -> Option<String> {
         .iter()
         .find(|(a, _)| *a == k)
         .map_or(k.clone(), |(_, v)| v.to_string());
-    is_key(&k).then_some(k)
+    (is_key(&k) || (MEDIA_KEYS.contains(&k.as_str()) && !cfg!(target_os = "macos"))).then_some(k)
 }
 
 /// "cmd+shift+t" -> ["cmd", "shift", "t"]; None if any key is unknown.

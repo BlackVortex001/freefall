@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use freefall_pycompat::text::{len, prefix, repr, round};
 
-use crate::keys::{MODIFIERS, flags_for, key_code};
+use crate::keys::{MEDIA_KEYS, MODIFIERS, flags_for, key_code};
 use crate::mapping::Mapping;
 
 /// Pixels per scroll "line" in the screenshot space the model sees.
@@ -62,7 +62,7 @@ impl OsEvent {
 
     fn key(kind: &'static str, k: &str, flags: u64) -> Result<OsEvent, PlanError> {
         Ok(OsEvent {
-            keycode: Some(key_code(k).ok_or(PlanError::Invalid)?),
+            keycode: code_of(k)?,
             key: Some(k.to_string()),
             flags,
             ..OsEvent::new(kind)
@@ -348,7 +348,7 @@ pub fn plan_events(
                         return Ok(vec![]);
                     }
                     // Python reads the key code after adding the key.
-                    let code = key_code(k).ok_or(PlanError::Invalid);
+                    let code = code_of(k);
                     held.keys.push(k.to_string());
                     code?;
                     Ok(vec![OsEvent::key("key_down", k, held.flags())?])
@@ -368,6 +368,14 @@ pub fn plan_events(
         )]),
         // say, done, note, task, inspect: no input.
         _ => Ok(vec![]),
+    }
+}
+
+/// A key's macOS code; the music keys have none.
+fn code_of(k: &str) -> Result<Option<u16>, PlanError> {
+    match key_code(k) {
+        None if !MEDIA_KEYS.contains(&k) => Err(PlanError::Invalid),
+        code => Ok(code),
     }
 }
 

@@ -12,6 +12,7 @@ use freefall_client_core::protocol::brain::Speaker;
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
 use crate::lang::tr;
+use crate::update::Update;
 
 pub const BRAIN_URL: &str = "ws://127.0.0.1:8765/v1/session";
 /// The model when none is saved: the scripted demo, no key and no network.
@@ -84,6 +85,10 @@ pub enum ToUi {
     /// Guide mode ink to draw (global physical pixels), or `Ink::Clear`.
     Ink(Ink),
     Live(Live),
+    /// This request ended well: it can be saved under a name.
+    Finished(String),
+    /// The daily check, or the download, ended: a newer version, if any.
+    Update(Result<Option<Update>, String>),
     /// `freefall chatgpt <action>` ended: the sign-in now, or why it failed.
     Plan(&'static str, Result<Plan, String>),
 }
@@ -156,7 +161,7 @@ pub enum ToWorker {
     /// The talk keys were let go, with the pointer then.
     AudioEnd(Option<[f64; 2]>),
     /// Saved settings changed: a new session (and brain) on the next ask.
-    Reconfigure(Settings),
+    Reconfigure(Box<Settings>),
     /// The window that was in front when the person asked (not Freefall's):
     /// the app Background mode works in when no Private app is set.
     Target(Option<isize>),
@@ -245,6 +250,30 @@ pub struct Settings {
     pub live_minutes: u32,
     pub live_day: String,
     pub live_used: u64,
+    /// The talk keys (a name in TALK_KEYS).
+    pub talk_keys: String,
+    /// Ask GitHub once a day for a newer version; the day it last answered,
+    /// and the newer version it named (empty: none).
+    pub update_check: bool,
+    pub update_day: String,
+    pub update_to: String,
+}
+
+/// The talk keys to choose from: Ctrl and, with Shift or not, a virtual key
+/// (Space, F9).
+pub const TALK_KEYS: [(&str, bool, u32); 3] = [
+    ("Ctrl+Space", false, 0x20),
+    ("Ctrl+Shift+Space", true, 0x20),
+    ("Ctrl+Shift+F9", true, 0x78),
+];
+pub const NO_TALK_KEYS: &str = "the talk keys (unavailable: another program has them)";
+
+/// The keys to try, the chosen ones first, as places in TALK_KEYS.
+pub fn talk_order(chosen: &str) -> [usize; 3] {
+    let first = TALK_KEYS.iter().position(|k| k.0 == chosen).unwrap_or(0);
+    let mut order = [0, 1, 2];
+    order[..=first].rotate_right(1);
+    order
 }
 
 /// How fast the pointer crosses the screen in Drive.
@@ -326,6 +355,10 @@ impl Default for Settings {
             live_minutes: 30,
             live_day: String::new(),
             live_used: 0,
+            talk_keys: TALK_KEYS[0].0.into(),
+            update_check: true,
+            update_day: String::new(),
+            update_to: String::new(),
         }
     }
 }
@@ -348,6 +381,10 @@ impl Settings {
                 "live_day" => s.live_day = v.into(),
                 "live_used" => s.live_used = v.parse().unwrap_or(0),
                 "speak" => s.speak = v == "true",
+                "talk_keys" if TALK_KEYS.iter().any(|k| k.0 == v) => s.talk_keys = v.into(),
+                "update_check" => s.update_check = v != "false",
+                "update_day" => s.update_day = v.into(),
+                "update_to" => s.update_to = v.into(),
                 "instructions" => s.instructions = unescaped(v),
                 "pointer" => {
                     let known = POINTER_SPEEDS.iter().find(|p| p.1 == v);
@@ -366,7 +403,7 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\nplan_told={}\nlive_minutes={}\nlive_day={}\nlive_used={}\n",
+            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\nplan_told={}\nlive_minutes={}\nlive_day={}\nlive_used={}\ntalk_keys={}\nupdate_check={}\nupdate_day={}\nupdate_to={}\n",
             self.model,
             self.mode.as_str(),
             self.drive_allowed,
@@ -379,7 +416,11 @@ impl Settings {
             self.plan_told,
             self.live_minutes,
             self.live_day,
-            self.live_used
+            self.live_used,
+            self.talk_keys,
+            self.update_check,
+            self.update_day,
+            self.update_to
         )
     }
 
@@ -578,10 +619,12 @@ pub fn glide(from: [f64; 2], to: [f64; 2]) -> [f64; 2] {
     }
 }
 
-/// "Done: x" with how long it took.
+/// "Done: x" and "Stopped: x" with how long it took.
 pub fn timed(line: ToUi, took: std::time::Duration) -> ToUi {
     match line {
-        ToUi::Line(l) if l.starts_with("Done: ") => ToUi::Line(format!("{l} ({:.0} s)", took.as_secs_f64())),
+        ToUi::Line(l) if l.starts_with("Done: ") || l.starts_with("Stopped: ") => {
+            ToUi::Line(format!("{l} ({:.0} s)", took.as_secs_f64()))
+        }
         other => other,
     }
 }
@@ -856,6 +899,10 @@ mod tests {
             live_day: "2026-12-22".into(),
             live_used: 90,
             plan_told: true,
+            talk_keys: "Ctrl+Shift+F9".into(),
+            update_check: false,
+            update_day: "2026-12-24".into(),
+            update_to: "0.3.99".into(),
         };
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(""), Settings::default());
@@ -980,9 +1027,20 @@ mod tests {
         });
         assert!(steps.is_some_and(|n| n < 20), "{steps:?}");
         let took = std::time::Duration::from_millis(8300);
+        assert!(matches!(timed(ToUi::Line("Stopped: x".into()), took), ToUi::Line(l) if l == "Stopped: x (8 s)"));
         assert!(matches!(timed(ToUi::Line("Done: x".into()), took), ToUi::Line(l) if l == "Done: x (8 s)"));
         assert_eq!(tone("Error: x"), Tone::Bad);
         assert_eq!(tone("Saved."), Tone::Plain);
+    }
+
+    #[test]
+    fn the_chosen_talk_keys_are_tried_first() {
+        assert_eq!(talk_order("Ctrl+Space"), [0, 1, 2]);
+        assert_eq!(talk_order("Ctrl+Shift+Space"), [1, 0, 2]);
+        assert_eq!(talk_order("Ctrl+Shift+F9"), [2, 0, 1]);
+        assert_eq!(talk_order("Ctrl+X"), [0, 1, 2]);
+        assert_eq!(Settings::parse("talk_keys=Ctrl+X").talk_keys, "Ctrl+Space");
+        assert!(Settings::parse("").update_check, "on until turned off");
     }
 
     #[test]

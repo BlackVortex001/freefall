@@ -103,6 +103,10 @@ KEY_CODES: dict[str, int] = {
     "rightcontrol": 62,
 }
 
+# Music keys: they act on whatever plays, in any app. macOS has no virtual key
+# code for them (KEY_CODES holds its codes), so they are unknown there.
+MEDIA_KEYS = frozenset({"playpause", "nexttrack", "previoustrack"})
+
 ALIASES: dict[str, str] = {
     "command": "cmd",
     "meta": "cmd",
@@ -176,7 +180,7 @@ def normalize_key(name: str) -> str | None:
     if sys.platform == "win32" and k == "delete":
         return "forwarddelete"
     k = ALIASES.get(k, k)
-    return k if k in KEY_CODES else None
+    return k if k in KEY_CODES or (k in MEDIA_KEYS and sys.platform != "darwin") else None
 
 
 def parse_combo(combo: str) -> list[str] | None:

@@ -46,6 +46,9 @@ const NAMED: &[(&str, u32)] = &[
     ("mute", 0x1008ff12),
     ("volumedown", 0x1008ff11),
     ("volumeup", 0x1008ff13),
+    ("playpause", 0x1008ff14),
+    ("previoustrack", 0x1008ff16),
+    ("nexttrack", 0x1008ff17),
 ];
 
 pub const ESCAPE: u32 = 0xff1b;

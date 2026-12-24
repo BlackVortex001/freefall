@@ -3,7 +3,7 @@
 //! keyboard, so the whole client is testable on a Mac.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
@@ -108,11 +108,16 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    /// Answers to `password_focused`, in order; then false.
+    pub passwords: Rc<RefCell<VecDeque<bool>>>,
     /// Every `open` that reached the backend.
     pub opened: Rc<RefCell<Vec<crate::open::OpenTarget>>>,
 }
 
 impl Input for FakeInput {
+    fn password_focused(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> bool {
+        self.passwords.borrow_mut().pop_front().unwrap_or(false)
+    }
     fn name(&self) -> &'static str {
         "fake"
     }
@@ -194,6 +199,7 @@ pub struct FakeHandles {
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub passwords: Rc<RefCell<VecDeque<bool>>>,
     pub opened: Rc<RefCell<Vec<crate::open::OpenTarget>>>,
 }
 
@@ -223,6 +229,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
         alive: probe.alive.clone(),
+        passwords: input.passwords.clone(),
         opened: input.opened.clone(),
     };
     (

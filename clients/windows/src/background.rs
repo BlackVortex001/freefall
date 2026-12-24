@@ -14,6 +14,16 @@ use freefall_client_core::plan::PlannedEvent;
 
 use crate::keys::{self, Vk};
 
+/// These act on the whole computer: posted to one window they do nothing useful.
+const SOUND_KEYS: [&str; 6] = [
+    "playpause",
+    "nexttrack",
+    "previoustrack",
+    "volumeup",
+    "volumedown",
+    "mute",
+];
+
 pub const WM_KEYDOWN: u32 = 0x0100;
 pub const WM_KEYUP: u32 = 0x0101;
 pub const WM_CHAR: u32 = 0x0102;
@@ -109,6 +119,9 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
             PlannedEvent::KeyDown { key } | PlannedEvent::KeyUp { key } => {
                 if MODIFIER_NAMES.contains(&key.to_ascii_lowercase().as_str()) {
                     return Err("bad_command: shortcuts with modifiers need drive mode on Windows".into());
+                }
+                if SOUND_KEYS.contains(&key.to_ascii_lowercase().as_str()) {
+                    return Err("bad_command: music and volume keys need drive mode on Windows".into());
                 }
                 let vk = match keys::virtual_key(key)? {
                     Vk::Code(vk) => vk,
@@ -271,6 +284,10 @@ mod tests {
             PlannedEvent::KeyDown { key: "s".into() },
         ];
         assert!(messages(&ev).unwrap_err().contains("drive mode"));
+        for key in SOUND_KEYS {
+            let ev = [PlannedEvent::KeyDown { key: key.into() }];
+            assert!(messages(&ev).unwrap_err().contains("need drive mode"), "{key}");
+        }
     }
 
     #[test]

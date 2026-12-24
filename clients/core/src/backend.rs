@@ -74,6 +74,11 @@ pub trait Input {
     fn release_all(&mut self) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     }
+    /// Whether text typed now would land in a password field. False when the
+    /// platform cannot tell.
+    fn password_focused(&mut self, _mode: Mode, _target: Option<TargetBinding>) -> bool {
+        false
+    }
     /// `open` in Drive, after the person agreed to a link: a Start menu app
     /// or a checked link (`open::parse`). Returns the name of what opened.
     /// A client without a launcher keeps this refusal.

@@ -14,6 +14,8 @@ use freefall_client_core::privacy::TargetBinding;
 use freefall_client_core::protocol::Mode;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyboardLayout, HKL, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, MAPVK_VK_TO_VSC, MOUSE_EVENT_FLAGS, MOUSEINPUT, MapVirtualKeyW, SendInput, VIRTUAL_KEY, VkKeyScanExW,
@@ -36,6 +38,8 @@ pub struct WinInput {
     held: Held,
     /// The layout the keys in `held` went down with (public #1561).
     held_layout: keys::HeldLayout<HKL>,
+    /// Tells a password field; made on first use.
+    uia: Option<IUIAutomation>,
     /// Drive: the time the pointer takes to cross a screen; 0 jumps.
     glide_ms: u64,
 }
@@ -372,6 +376,22 @@ impl Input for WinInput {
             Mode::Background => background(events, target.ok_or("no_target_app")?),
             Mode::Drive => self.drive(events, target),
             Mode::DryRun | Mode::Guide => Err("bad_command: nothing is posted in this mode".into()),
+        }
+    }
+
+    fn password_focused(&mut self, mode: Mode, target: Option<TargetBinding>) -> bool {
+        // SAFETY: COM is initialized on this thread by win::init; plain
+        // property reads on the element that would take the keys.
+        unsafe {
+            if self.uia.is_none() {
+                self.uia = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok();
+            }
+            let Some(uia) = &self.uia else { return false };
+            let field = match (mode, target) {
+                (Mode::Background, Some(t)) => focus_window(t).ok().and_then(|h| uia.ElementFromHandle(h).ok()),
+                _ => uia.GetFocusedElement().ok(),
+            };
+            field.is_some_and(|f| f.CurrentIsPassword().is_ok_and(|p| p.as_bool()))
         }
     }
 

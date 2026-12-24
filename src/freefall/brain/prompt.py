@@ -38,7 +38,8 @@ _WINDOWS_SHORTCUTS = """- Press win to open Start, ctrl+l for the browser addres
 - In type "...", write each backslash of a path twice: type "C:\\\\Temp\\\\new.txt". A single \\n is a new line and \\t a tab.
 - Shift+Delete deletes files permanently and asks for confirmation. Never use destructive cmd or PowerShell commands.
 - In a spreadsheet (Excel), type one cell's value, then press down (next row) or tab (next column, and after a formula) before the next value; a click on a cell first selects it. Do not press return there: it asks the user every time.
-- On YouTube, after a search click the first video result to play it. With the video playing (not the search box focused): k play or pause, l forward 10 seconds, j back 10 seconds, f full screen, m mute, shift+n next video."""
+- On YouTube, after a search click the first video result to play it. With the video playing (not the search box focused): k play or pause, l forward 10 seconds, j back 10 seconds, f full screen, m mute, shift+n next video.
+- Music, video or volume in whatever app plays, even one that is not in front: press playpause, press nexttrack, press previoustrack, press volumeup, press volumedown (repeat the line up to 5 times, a small step each) or press mute. Asked only for that, press the key and say done: do not open or click anything."""
 _LINUX_SHORTCUTS = """- Press win (the Super key) to open the app search, ctrl+l for the browser address bar, ctrl+t for a new tab and alt+tab to switch apps.
 - On this computer ctrl is the shortcut key. win (also called cmd) is the Super key: press it alone, never in a shortcut.
 - Use app menus by keyboard, never by clicking the menu bar: press the item's shortcut (ctrl+o, ctrl+s), or press alt to reach the menu bar, then the arrow keys and return.

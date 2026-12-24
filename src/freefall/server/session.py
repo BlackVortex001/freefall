@@ -42,7 +42,7 @@ from ..tasks.routines import Recording
 from ..elements import ElementStore
 from ..types import Frame
 from .dispatch import DryRunOnly, MissingKey, SessionBrain, WireGate, WireSink, scripted
-from . import routines
+from . import routines, saved
 
 HEADER = struct.Struct(">BdI")
 OVERLAY_CHARS = 40  # the app's overlay label (CompanionNotice.limit)
@@ -1140,6 +1140,8 @@ class Session:
         self.idle()
         if not text.strip():
             raise ValueError("empty task")
+        if user and key is None:
+            text = saved.find(text) or text  # "run my music": a task saved in the Windows app
         self.validate_mode(mode or self.mode)
         routine = None
         if user and key is None and provider is None:
@@ -1623,6 +1625,7 @@ class Session:
                     # The macOS app can change mode while Live is on; the others end it.
                     dry_run=not mac and self.mode == "dry-run",
                     checks=can_check(decider),
+                    saved_tasks=bool(saved.load()),
                 )
                 agent = LiveAgent(self, backend, resolver, decider, speak=speak, prompt=prompt)
                 await agent.start()

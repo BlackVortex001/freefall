@@ -45,6 +45,7 @@ def test_key_map_covers_shared_key_names():
 
     assert set(KEY_CODES) - set(W.VK_NAMES) == {"fn"}
     assert W.VK_NAMES["a"] == 0x41 and W.VK_NAMES["7"] == 0x37
+    assert W.VK_NAMES["playpause"] == 0xB3 and W.VK_NAMES["nexttrack"] == 0xB0 and W.VK_NAMES["previoustrack"] == 0xB1
     assert W.VK_NAMES["cmd"] == 0x5B  # Windows key
     assert W.VK_NAMES["option"] == 0xA4  # Alt
     assert W.VK_NAMES["escape"] == 0x1B and W.VK_NAMES["return"] == 0x0D

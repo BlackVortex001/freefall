@@ -44,8 +44,8 @@ use windows::Win32::UI::Controls::RichEdit::{
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_LIMITTEXT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, VK_CONTROL,
-    VK_SPACE,
+    EnableWindow, GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, UnregisterHotKey,
+    VK_CONTROL,
 };
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -57,6 +57,8 @@ use crate::app::{self, Settings, TargetChoice, ToUi, ToWorker};
 use crate::brain;
 use crate::lang::{self, tr};
 use crate::pill::{Phase, Pill};
+use crate::saved;
+use crate::update::{self, Update};
 use crate::win;
 use crate::win::look::{self, Font, Kind, font, scale};
 use freefall_client_core::owner;
@@ -93,6 +95,10 @@ const ID_PLAN: i32 = 133;
 const ID_LIVE: i32 = 134;
 const ID_MUTE: i32 = 135;
 const ID_LIVE_MINUTES: i32 = 136;
+const ID_TALK_KEYS: i32 = 137;
+const ID_UPDATE_CHECK: i32 = 138;
+const ID_TASKS: i32 = 139;
+const ID_UPDATE: i32 = 140;
 /// The mode buttons, in the order of MODES.
 const ID_MODES: i32 = 120;
 const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
@@ -103,6 +109,7 @@ const ID_ALLOW_TASK: i32 = 204;
 const ID_CORRECT: i32 = 205;
 const ID_RESUME: i32 = 206;
 const ID_PILL_FIELD: i32 = 207;
+const ID_KEEP: i32 = 208;
 const ID_QUIT: usize = 301;
 const ID_OPEN: usize = 302;
 const TIMER_TALK: usize = 1;
@@ -110,6 +117,7 @@ const TIMER_COUNTDOWN: usize = 2;
 const TIMER_PILL: usize = 3;
 const TIMER_PILL_END: usize = 4;
 const TIMER_GLIDE: usize = 5;
+const TIMER_UPDATE: usize = 6;
 /// Freefall's pointer and its label, at 100 %.
 const POINTER_SIZE: [i32; 2] = [360, 44];
 const HOTKEY_TALK: i32 = 1;
@@ -129,6 +137,17 @@ struct Ui {
     worker: Sender<ToWorker>,
     from_worker: Receiver<ToUi>,
     settings: Settings,
+    /// The talk keys that work, as a place in `app::TALK_KEYS`.
+    talk_keys: Option<usize>,
+    saved: saved::Tasks,
+    /// The last task that ended well, unless it is saved.
+    last_task: Option<String>,
+    /// `freefall update` runs: true for a download.
+    updating: Option<bool>,
+    /// Downloaded and proved, ready to install.
+    update: Option<Update>,
+    /// Quit to install it.
+    install: bool,
     /// The ChatGPT sign-in, a command about it at work, and the stdin that
     /// keeps a sign-in going (closing it cancels).
     plan: app::Plan,
@@ -189,6 +208,11 @@ fn settings_path() -> Option<PathBuf> {
     )
 }
 
+/// Next to the settings; the brain reads it too (server/saved.py).
+fn tasks_path() -> Option<PathBuf> {
+    settings_path().map(|p| p.with_file_name("tasks.txt"))
+}
+
 fn load_settings() -> Settings {
     let mut s = settings_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
@@ -202,12 +226,15 @@ fn load_settings() -> Settings {
 }
 
 fn save_settings(s: &Settings) {
-    if let Some(p) = settings_path() {
-        let _ = p.parent().map(std::fs::create_dir_all);
-        // Whole or not at all: it holds what the person agreed to.
-        let new = p.with_extension("new");
-        let _ = std::fs::write(&new, s.format()).and_then(|_| std::fs::rename(&new, p));
-    }
+    let _ = write_whole(settings_path(), &s.format());
+}
+
+/// Whole or not at all: it holds what the person agreed to, or saved.
+fn write_whole(path: Option<PathBuf>, text: &str) -> std::io::Result<()> {
+    let p = path.ok_or(std::io::ErrorKind::NotFound)?;
+    let _ = p.parent().map(std::fs::create_dir_all);
+    let new = p.with_extension("new");
+    std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, p))
 }
 
 // ------------------------------------------------------------ Credential Manager
@@ -279,6 +306,9 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured
                 cmd.arg("--stt").arg(app::SPEECH_MODEL);
             }
             cmd.arg("--stt-language").arg(&settings.language);
+            if let Some(tasks) = tasks_path() {
+                cmd.env("FREEFALL_SAVED_TASKS", tasks);
+            }
             cmd.creation_flags(CREATE_NO_WINDOW);
         },
     )?;
@@ -317,7 +347,7 @@ fn resolve_target(s: &Settings, front: Option<isize>) -> Result<Option<(TargetBi
             Ok(Some((TargetBinding { pid, start_time }, name)))
         }
         TargetChoice::Missing => Err("Background works in the app you are using: click that app, then ask \
-             again with Ctrl+Space, or set an app for Private mode."
+             again with the talk keys, or set an app for Private mode."
             .into()),
     }
 }
@@ -459,6 +489,8 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
     // Live voice, from when it is asked for: the last word or step, dollars
     // so far, and when today's minutes end.
     let mut live: Option<(Instant, f64, Instant)> = None;
+    // When the person last stopped (or began) speaking in Live.
+    let mut spoke: Option<Instant> = None;
     let live_off = |why: Option<String>| ui(ToUi::Live(app::Live::Off(why)));
     loop {
         if client.is_none() && live.take().is_some() {
@@ -622,7 +654,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
             }
             Some(ToWorker::Reconfigure(s)) => {
                 let restart = s.model != settings.model || s.language != settings.language;
-                settings = s;
+                settings = *s;
                 client = None;
                 if std::mem::take(&mut active) {
                     ui(ToUi::Idle);
@@ -686,8 +718,31 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                 if news && let Some((heard, ..)) = live.as_mut() {
                     *heard = Instant::now();
                 }
-                if let Some(u) = app::describe(&event) {
-                    ui(app::timed(u, began.elapsed()));
+                if matches!(&event, BrainEvent::Other(kind) if kind == ev::LIVE_ACTIVITY) {
+                    spoke = Some(Instant::now());
+                }
+                if let BrainEvent::TaskUpdated(t) = &event
+                    && t.state == "done"
+                    && live.is_none()
+                {
+                    ui(ToUi::Finished(t.title.clone()));
+                }
+                match app::describe(&event) {
+                    Some(ToUi::Live(app::Live::Text {
+                        mine: false,
+                        text,
+                        done: true,
+                    })) if !text.trim().is_empty() => {
+                        let took = spoke.take().map(|s| format!(" ({:.0} s)", s.elapsed().as_secs_f64()));
+                        let text = format!("{}{}", text.trim(), took.unwrap_or_default());
+                        ui(ToUi::Live(app::Live::Text {
+                            mine: false,
+                            text,
+                            done: true,
+                        }));
+                    }
+                    Some(u) => ui(app::timed(u, began.elapsed())),
+                    None => {}
                 }
                 if app::task_ended(&event) {
                     active = false; // frames only while a task runs
@@ -1029,9 +1084,34 @@ fn live_ended(ui: &mut Ui, why: Option<String>) {
     append_history(ui.main, &format!("Live voice is off. It cost about ${usd:.2}."));
 }
 
+/// Take the chosen talk keys, or the next ones no other program has.
+fn take_talk_keys(main: HWND, chosen: &str) -> Option<usize> {
+    app::talk_order(chosen).into_iter().find(|&i| {
+        let (_, shift, vk) = app::TALK_KEYS[i];
+        let with = MOD_CONTROL | MOD_NOREPEAT | if shift { MOD_SHIFT } else { Default::default() };
+        // SAFETY: a hot key for our own window; the one it had is given back first.
+        unsafe {
+            let _ = UnregisterHotKey(Some(main), HOTKEY_TALK);
+            RegisterHotKey(Some(main), HOTKEY_TALK, with, vk).is_ok()
+        }
+    })
+}
+
+/// The keys that work, by name.
+fn talk_name(keys: Option<usize>) -> &'static str {
+    keys.map_or(app::NO_TALK_KEYS, |i| app::TALK_KEYS[i].0)
+}
+
+/// Said when the keys that work are not the chosen ones.
+fn talk_taken(chosen: &str, keys: Option<usize>) -> Option<String> {
+    let name = talk_name(keys);
+    (name != chosen).then(|| format!("{chosen} is used by another program. To talk, hold {name}."))
+}
+
 fn talk_poll(ui: &mut Ui) {
+    let vk = ui.talk_keys.map_or(0, |i| app::TALK_KEYS[i].2);
     // SAFETY: plain key state reads.
-    let held = unsafe { GetAsyncKeyState(VK_SPACE.0 as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
+    let held = unsafe { GetAsyncKeyState(vk as i32) < 0 && GetAsyncKeyState(VK_CONTROL.0 as i32) < 0 };
     if !held {
         talk_end(ui);
     }
@@ -1105,7 +1185,16 @@ fn focus_field(pill: HWND) {
 /// Resume, or Enter in the pill's field: go on, with the correction if one is typed.
 fn resume(ui: &mut Ui) {
     let text = get_text(ui.pill_window, ID_PILL_FIELD).trim().to_string();
-    // The keyboard goes back to the app the task works in.
+    give_back(ui);
+    if text.is_empty() {
+        let _ = ui.worker.send(ToWorker::Resume);
+    } else {
+        ask(ui, text);
+    }
+}
+
+/// The keyboard goes from the pill back to the app the task works in.
+fn give_back(ui: &Ui) {
     // SAFETY: plain calls; a window that is gone is refused.
     unsafe {
         if GetForegroundWindow() == ui.pill_window
@@ -1114,10 +1203,197 @@ fn resume(ui: &mut Ui) {
             let _ = SetForegroundWindow(HWND(front as *mut _));
         }
     }
-    if text.is_empty() {
-        let _ = ui.worker.send(ToWorker::Resume);
-    } else {
-        ask(ui, text);
+}
+
+// --------------------------------------------------------------- saved tasks
+
+/// Ask for a name for the last task, in the pill; or say why it cannot be saved.
+fn name_task(ui: &mut Ui) {
+    let Some(request) = &ui.last_task else { return };
+    if let Some(why) = saved::blocked(&ui.saved, request) {
+        append_history(ui.main, why);
+        ui.last_task = None;
+        ui.pill.fail(why);
+        show_pill(ui);
+        return;
+    }
+    set_field(ui.pill_window, ID_PILL_FIELD, "");
+    ui.pill.name("");
+    show_pill(ui);
+    focus_field(ui.pill_window);
+}
+
+/// Save in the pill, or Enter in its field.
+fn keep_task(ui: &mut Ui) {
+    let Some(request) = &ui.last_task else { return };
+    let mut tasks = ui.saved.clone();
+    match saved::add(&mut tasks, &get_text(ui.pill_window, ID_PILL_FIELD), request) {
+        Err(why) => ui.pill.name(why),
+        Ok(name) => {
+            if let Err(e) = write_whole(tasks_path(), &saved::format(&tasks)) {
+                ui.pill.name(&format!("The task cannot be saved: {e}"));
+            } else {
+                (ui.saved, ui.last_task) = (tasks, None);
+                let said = format!("Saved. To run it, say or type: run {name}");
+                append_history(ui.main, &said);
+                ui.pill.say(&said);
+                give_back(ui);
+            }
+        }
+    }
+    show_pill(ui);
+}
+
+/// The Tasks button: run or delete a saved task, or save the last one.
+fn tasks_clicked(ui: &mut Ui) {
+    const SAVE: usize = 1;
+    const FIRST: usize = 10;
+    let grayed = |off: bool| if off { MF_STRING | MF_GRAYED } else { MF_STRING };
+    let busy = ui.pill.busy() || ui.talking.is_some();
+    // SAFETY: popup menus of ours, destroyed with the first after use, over our own button.
+    let chosen = unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        if ui.saved.is_empty() {
+            let _ = AppendMenuW(menu, grayed(true), 0, &wide(&tr("No saved task yet")));
+        }
+        for (i, (name, _)) in ui.saved.iter().enumerate() {
+            let Ok(sub) = CreatePopupMenu() else { continue };
+            let _ = AppendMenuW(sub, grayed(busy), FIRST + 2 * i, &wide(&tr("Run")));
+            let _ = AppendMenuW(sub, MF_STRING, FIRST + 2 * i + 1, &wide(&tr("Delete")));
+            let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, &wide(&name.replace('&', "&&")));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let none = busy || ui.last_task.is_none();
+        let _ = AppendMenuW(menu, grayed(none), SAVE, &wide(&tr("Save the last task...")));
+        let mut r = RECT::default();
+        let _ = GetWindowRect(item(ui.main, ID_TASKS), &mut r);
+        let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN;
+        let chosen = TrackPopupMenu(menu, flags, r.left, r.top, Some(0), ui.main, None).0 as usize;
+        let _ = DestroyMenu(menu);
+        chosen
+    };
+    match chosen {
+        SAVE => name_task(ui),
+        FIRST.. => {
+            let i = (chosen - FIRST) / 2;
+            let Some((name, request)) = ui.saved.get(i).cloned() else {
+                return;
+            };
+            if (chosen - FIRST) % 2 == 0 {
+                if disclosed(ui) {
+                    ask(ui, request);
+                }
+                return;
+            }
+            let sure = format!("Delete the saved task \"{name}\"?");
+            if message_box(ui.main, &sure, MB_YESNO | MB_ICONQUESTION) != IDYES {
+                return;
+            }
+            let mut tasks = ui.saved.clone();
+            tasks.remove(i);
+            match write_whole(tasks_path(), &saved::format(&tasks)) {
+                Ok(()) => ui.saved = tasks,
+                Err(e) => append_history(ui.main, &format!("The task cannot be deleted: {e}")),
+            }
+        }
+        _ => {}
+    }
+}
+
+// -------------------------------------------------------------------- updates
+
+/// The newer version the button offers, if any.
+fn update_known(ui: &Ui) -> Option<&str> {
+    let (s, mine) = (&ui.settings, update::installed(crate::BUILD)?);
+    (s.update_check && update::newer(&s.update_to, mine)).then_some(&s.update_to)
+}
+
+/// Once a day, unless turned off; tried again each hour until GitHub answers.
+fn update_daily(ui: &mut Ui) {
+    if ui.settings.update_check && ui.settings.update_day != today() {
+        run_update(ui, false);
+    }
+}
+
+/// Run `freefall update` on its own thread; ToUi::Update has the result.
+fn run_update(ui: &mut Ui, download: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if ui.updating.is_some() {
+        return;
+    }
+    let python = std::env::current_exe().ok().and_then(|exe| brain::bundled_python(&exe));
+    let (Some(python), Some(version)) = (python, update::installed(crate::BUILD)) else {
+        return; // not the installed app
+    };
+    let Some(dir) = std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Freefall").join("updates")) else {
+        return;
+    };
+    let mut cmd = brain::update_command(&python, version, download.then_some(dir.as_path()));
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    ui.updating = Some(download);
+    refresh_home(ui);
+    let post = ui.post.clone();
+    std::thread::spawn(move || {
+        let out = cmd.output().map_err(|e| e.to_string());
+        post(ToUi::Update(
+            out.and_then(|o| update::answer(&String::from_utf8_lossy(&o.stdout))),
+        ));
+    });
+}
+
+fn on_update(ui: &mut Ui, result: Result<Option<Update>, String>) {
+    let download = ui.updating.take() == Some(true);
+    match result {
+        // The daily check says nothing when it fails: it is tried again.
+        Err(e) if download => append_history(ui.main, &format!("Error: Update: {e}")),
+        Err(_) => {}
+        Ok(found) => {
+            let version = found.as_ref().map(|u| u.version.clone()).unwrap_or_default();
+            if !version.is_empty() && version != ui.settings.update_to {
+                append_history(
+                    ui.main,
+                    &format!("Freefall {version} is available: press Update to install it."),
+                );
+            }
+            (ui.settings.update_day, ui.settings.update_to) = (today(), version);
+            save_settings(&ui.settings);
+            if download {
+                ui.update = found.filter(|u| u.file.is_some());
+                install_update(ui);
+            }
+        }
+    }
+    refresh_home(ui);
+}
+
+/// The Update button: nothing is downloaded or installed without this click.
+fn update_clicked(ui: &mut Ui) {
+    if ui.update.is_some() {
+        return install_update(ui);
+    }
+    let Some(version) = update_known(ui) else { return };
+    let text = format!(
+        "Install Freefall {version}?\n\nFreefall downloads it from GitHub, checks its signature and closes. Windows then asks for your permission and shows an unknown publisher: this app has no paid certificate.\n\nWhen it is installed, start Freefall again from the Start menu."
+    );
+    if message_box(ui.main, &text, MB_OKCANCEL | MB_ICONINFORMATION) == IDOK {
+        run_update(ui, true);
+    }
+}
+
+/// Quit, then start the installer that was downloaded (the end of `run_inner`):
+/// it replaces files this app and the brain use.
+fn install_update(ui: &mut Ui) {
+    if ui.pill.busy() || ui.pill.live().is_some() || ui.talking.is_some() {
+        return append_history(
+            ui.main,
+            "The update is ready: press Update again when Freefall is idle.",
+        );
+    }
+    ui.install = true;
+    // SAFETY: our own window: as Quit in the icon's menu.
+    unsafe {
+        let _ = PostMessageW(Some(ui.main), WM_DESTROY, WPARAM(0), LPARAM(0));
     }
 }
 
@@ -1288,11 +1564,11 @@ const SS_NOPREFIX: u32 = 0x80;
 const SS_ENDELLIPSIS: u32 = 0x4000;
 
 /// The boxes drawn behind the controls of each page, `[x, y, w, h]` at 96 DPI.
-const HOME_CARDS: [[i32; 4]; 2] = [[14, 78, 372, 362], [14, 452, 228, 34]];
-const SETTINGS_CARDS: [[i32; 4]; 3] = [[14, 50, 372, 150], [14, 208, 372, 132], [14, 348, 372, 198]];
-const FIELDS: [[i32; 4]; 3] = [[26, 142, 348, 30], [26, 234, 348, 30], [26, 446, 348, 72]];
+const HOME_CARDS: [[i32; 4]; 2] = [[14, 78, 372, 396], [14, 486, 228, 34]];
+const SETTINGS_CARDS: [[i32; 4]; 3] = [[14, 50, 372, 150], [14, 208, 372, 132], [14, 348, 372, 254]];
+const FIELDS: [[i32; 4]; 3] = [[26, 142, 348, 30], [26, 234, 348, 30], [26, 502, 348, 72]];
 const MODE_TRAY: [i32; 4] = [14, 10, 372, 36];
-const MAIN_SIZE: [i32; 2] = [400, 556];
+const MAIN_SIZE: [i32; 2] = [400, 612];
 
 /// The controls of the two pages; the settings page starts hidden.
 fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
@@ -1341,21 +1617,23 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
         "",
         (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
         Default::default(),
-        [22, 86, 358, 346],
+        [22, 86, 358, 380],
         ID_HISTORY,
     );
     home.push(history);
     // Read before the field by a screen reader; the field shows its own cue.
-    home.push(label("Ask Freefall", [14, 440, 0, 0], 0));
-    let ask = edit(0, [24, 460, 208, 20], ID_ASK);
+    home.push(label("Ask Freefall", [14, 474, 0, 0], 0));
+    let ask = edit(0, [24, 494, 208, 20], ID_ASK);
     home.push(ask);
-    home.push(button("Talk", BS_OWNERDRAW, [250, 452, 64, 34], ID_TALK));
-    home.push(button("Send", BS_OWNERDRAW, [322, 452, 64, 34], ID_SEND));
-    home.push(button("Stop", BS_OWNERDRAW, [322, 452, 64, 34], ID_STOP));
-    home.push(label("", [14, 496, 372, 18], ID_STATUS));
-    home.push(label("", [14, 524, 206, 18], ID_FOOT));
-    home.push(button("Live", BS_OWNERDRAW, [226, 518, 72, 28], ID_LIVE));
-    home.push(button("Settings", BS_OWNERDRAW, [306, 518, 80, 28], ID_SETTINGS));
+    home.push(button("Talk", BS_OWNERDRAW, [250, 486, 64, 34], ID_TALK));
+    home.push(button("Send", BS_OWNERDRAW, [322, 486, 64, 34], ID_SEND));
+    home.push(button("Stop", BS_OWNERDRAW, [322, 486, 64, 34], ID_STOP));
+    home.push(label("", [14, 528, 372, 18], ID_STATUS));
+    home.push(label("", [14, 548, 372, 18], ID_FOOT));
+    home.push(button("Tasks", BS_OWNERDRAW, [14, 574, 90, 28], ID_TASKS));
+    home.push(button("Update", BS_OWNERDRAW, [112, 574, 106, 28], ID_UPDATE));
+    home.push(button("Live", BS_OWNERDRAW, [226, 574, 72, 28], ID_LIVE));
+    home.push(button("Settings", BS_OWNERDRAW, [306, 574, 80, 28], ID_SETTINGS));
 
     let mut page = vec![
         button("Back", BS_OWNERDRAW, [14, 12, 64, 28], ID_BACK),
@@ -1421,21 +1699,30 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     page.push(label("Live, per day", [266, 354, 108, 18], 0));
     let minutes = list([266, 372, 108, 200], ID_LIVE_MINUTES);
     page.push(minutes);
-    page.push(label("", [26, 401, 348, 18], ID_VOICE));
-    page.push(label("Your instructions, for every task", [26, 426, 348, 18], 0));
+    page.push(label("Keys to hold to talk", [26, 408, 160, 18], 0));
+    let keys = list([194, 404, 180, 200], ID_TALK_KEYS);
+    page.push(keys);
+    page.push(button(
+        "Look for updates once a day (asks GitHub)",
+        BS_AUTOCHECKBOX,
+        [26, 432, 348, 22],
+        ID_UPDATE_CHECK,
+    ));
+    page.push(label("", [26, 457, 348, 18], ID_VOICE));
+    page.push(label("Your instructions, for every task", [26, 482, 348, 18], 0));
     let instructions = control(
         h,
         w!("EDIT"),
         "",
         (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_VSCROLL.0 | WS_TABSTOP.0,
         Default::default(),
-        [34, 452, 332, 60],
+        [34, 508, 332, 60],
         ID_INSTRUCTIONS,
     );
     page.push(instructions);
     page.push(label(
         "Sent to the model's company. Freefall still asks before it acts.",
-        [26, 522, 348, 18],
+        [26, 578, 348, 18],
         ID_HINT,
     ));
     let add = |list: HWND, name: &str| {
@@ -1452,6 +1739,7 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     app::LANGUAGES.iter().for_each(|l| add(languages, l.1));
     app::POINTER_SPEEDS.iter().for_each(|p| add(speeds, p.1));
     app::LIVE_MINUTES.iter().for_each(|m| add(minutes, m.1));
+    app::TALK_KEYS.iter().for_each(|k| add(keys, k.0));
     app::MODELS.iter().for_each(|m| add(models, m));
     // SAFETY: controls of ours; the strings are copied.
     unsafe {
@@ -1487,14 +1775,24 @@ fn show_page(ui: &mut Ui, settings: bool) {
         set_field(ui.main, ID_MODEL, &s.model);
         set_field(ui.main, ID_KEY, "");
         set_field(ui.main, ID_PRIVATE, &s.private);
-        for (id, on) in [(ID_DRIVE, s.drive_allowed), (ID_SPEAK, s.speak)] {
+        for (id, on) in [
+            (ID_DRIVE, s.drive_allowed),
+            (ID_SPEAK, s.speak),
+            (ID_UPDATE_CHECK, s.update_check),
+        ] {
             // SAFETY: a check box of ours.
             unsafe { SendMessageW(item(ui.main, id), BM_SETCHECK, Some(WPARAM(on as usize)), None) };
         }
         let language = app::LANGUAGES.iter().position(|l| l.0 == s.language);
         let speed = app::POINTER_SPEEDS.iter().position(|p| p.0 == s.pointer);
         let minutes = app::LIVE_MINUTES.iter().position(|m| m.0 == s.live_minutes);
-        for (id, at) in [(ID_LANGUAGE, language), (ID_POINTER, speed), (ID_LIVE_MINUTES, minutes)] {
+        let keys = app::TALK_KEYS.iter().position(|k| k.0 == s.talk_keys);
+        for (id, at) in [
+            (ID_LANGUAGE, language),
+            (ID_POINTER, speed),
+            (ID_LIVE_MINUTES, minutes),
+            (ID_TALK_KEYS, keys),
+        ] {
             // SAFETY: a list of ours.
             unsafe { SendMessageW(item(ui.main, id), CB_SETCURSEL, Some(WPARAM(at.unwrap_or(0))), None) };
         }
@@ -1644,7 +1942,7 @@ fn on_plan(ui: &mut Ui, action: &str, result: Result<app::Plan, String>) {
             ui.settings.model = model.clone();
             save_settings(&ui.settings);
             live_ended(ui, None);
-            let _ = ui.worker.send(ToWorker::Reconfigure(ui.settings.clone()));
+            let _ = ui.worker.send(ToWorker::Reconfigure(Box::new(ui.settings.clone())));
             append_history(ui.main, &format!("Signed in with ChatGPT. Tasks use {model}."));
             refresh_home(ui);
         }
@@ -1723,11 +2021,16 @@ fn refresh_home(ui: &Ui) {
     set_text(ui.main, ID_LIVE, live);
     set_text(ui.pill_window, ID_MUTE, if ui.pill.muted() { "Unmute" } else { "Mute" });
     let busy = ui.pill.busy();
+    let downloading = ui.updating == Some(true);
+    set_text(ui.main, ID_UPDATE, if downloading { "Downloading…" } else { "Update" });
     if !on_settings(ui.main) {
+        let offer = downloading || ui.update.is_some() || update_known(ui).is_some();
         // SAFETY: our own buttons.
         unsafe {
             let _ = ShowWindow(item(ui.main, ID_SEND), if busy { SW_HIDE } else { SW_SHOW });
             let _ = ShowWindow(item(ui.main, ID_STOP), if busy { SW_SHOW } else { SW_HIDE });
+            let _ = ShowWindow(item(ui.main, ID_UPDATE), if offer { SW_SHOW } else { SW_HIDE });
+            let _ = EnableWindow(item(ui.main, ID_UPDATE), !downloading);
         }
     }
 }
@@ -1787,12 +2090,26 @@ fn save_from_window(ui: &mut Ui) {
         s.live_minutes = m.0;
     }
     s.instructions = get_text(ui.main, ID_INSTRUCTIONS).replace('\r', "").trim().into();
+    if let Some(k) = app::TALK_KEYS.get(chosen(ID_TALK_KEYS)) {
+        s.talk_keys = k.0.into();
+    }
+    // SAFETY: a check box of ours.
+    s.update_check = unsafe { SendMessageW(item(ui.main, ID_UPDATE_CHECK), BM_GETCHECK, None, None) }.0 == 1;
     if !drive && s.mode == Mode::Drive {
         s.mode = Mode::DryRun;
     }
+    if talk_name(ui.talk_keys) != s.talk_keys {
+        talk_end(ui); // its keys may change under it
+        ui.talk_keys = take_talk_keys(ui.main, &s.talk_keys);
+        let now = talk_taken(&s.talk_keys, ui.talk_keys);
+        append_history(
+            ui.main,
+            &now.unwrap_or_else(|| format!("To talk, hold {}.", s.talk_keys)),
+        );
+    }
     save_settings(&s);
     ui.settings = s.clone();
-    let _ = ui.worker.send(ToWorker::Reconfigure(s));
+    let _ = ui.worker.send(ToWorker::Reconfigure(Box::new(s)));
     append_history(ui.main, "Saved. The next ask uses these settings.");
     show_page(ui, false);
 }
@@ -1858,6 +2175,8 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
             run_plan(ui, "status"); // it can have ended meanwhile
         }
         ID_PLAN => plan_clicked(ui),
+        ID_TASKS => tasks_clicked(ui),
+        ID_UPDATE => update_clicked(ui),
         ID_BACK => show_page(ui, false),
         ID_MODEL if code == CBN_EDITCHANGE => show_key_state(ui, get_text(ui.main, ID_MODEL).trim()),
         ID_MODEL if code == CBN_SELCHANGE => {
@@ -1995,7 +2314,10 @@ const WRAP: DRAW_TEXT_FORMAT = DRAW_TEXT_FORMAT(DT_WORDBREAK.0 | DT_EDITCONTROL.
 fn show_pill(ui: &mut Ui) -> bool {
     refresh_home(ui);
     let (h, phase) = (ui.pill_window, ui.pill.phase);
-    let urgent = matches!(phase, Phase::Listening { .. } | Phase::Confirm | Phase::Held) || ui.pill.live().is_some(); // always seen while the microphone is on
+    let urgent = matches!(
+        phase,
+        Phase::Listening { .. } | Phase::Confirm | Phase::Held | Phase::Naming
+    ) || ui.pill.live().is_some(); // always seen while the microphone is on
     // SAFETY: our own windows, timers and controls throughout; the region is
     // the window's once set, the device context is released.
     unsafe {
@@ -2021,6 +2343,8 @@ fn show_pill(ui: &mut Ui) -> bool {
             Phase::Live => &[(ID_MUTE, 76), (ID_LIVE, 84)],
             Phase::Working if ui.pill.live().is_some() => &[(ID_MUTE, 76), (ID_CORRECT, 80)],
             Phase::Working | Phase::Held => &[(ID_CORRECT, 80)],
+            Phase::Naming => &[(ID_CANCEL, 76), (ID_KEEP, 84)],
+            Phase::Done { ok: true } if ui.last_task.is_some() => &[(ID_KEEP, 84)],
             _ => &[],
         };
         let dpi = GetDpiForWindow(h);
@@ -2053,7 +2377,7 @@ fn show_pill(ui: &mut Ui) -> bool {
             side += hr.right + px(12);
         }
         side += buttons.iter().map(|(_, w)| w + px(8)).sum::<i32>();
-        let field_w = if ui.pill.waits() { px(230) } else { 0 };
+        let field_w = if ui.pill.types() { px(230) } else { 0 };
         if field_w > 0 {
             side += field_w + px(8);
         }
@@ -2106,6 +2430,18 @@ fn show_pill(ui: &mut Ui) -> bool {
         };
         let field = item(h, ID_PILL_FIELD);
         if field_w > 0 {
+            let naming = phase == Phase::Naming;
+            let cue = wide(&tr(if naming {
+                "For example: my music"
+            } else {
+                "What should change?"
+            }));
+            SendMessageW(
+                field,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue.as_ptr() as isize)),
+            );
             let r = parts.field;
             let _ = SetWindowPos(
                 field,
@@ -2123,6 +2459,7 @@ fn show_pill(ui: &mut Ui) -> bool {
 
         let mut x = w - px(8);
         for id in [
+            ID_KEEP,
             ID_NOW,
             ID_ALLOW_TASK,
             ID_CANCEL,
@@ -2177,6 +2514,8 @@ fn show_pill(ui: &mut Ui) -> bool {
         }
         match ui.pill.linger() {
             Some(s) => {
+                // Time to reach the Save button too.
+                let s = if buttons.is_empty() { s } else { s.max(8.0) };
                 SetTimer(Some(ui.main), TIMER_PILL_END, (s * 1000.0) as u32, None);
             }
             None => {
@@ -2268,7 +2607,7 @@ fn pill_mark(dc: HDC, p: &PillParts, r: &RECT, dpi: u32) {
             bar(cx - px(7), px(8), px(5), look::DARK_BLUE);
             bar(cx + px(2), px(8), px(5), look::DARK_BLUE);
         }
-        Phase::Confirm | Phase::Hidden => bar(cx - px(5), px(5), px(10), look::DARK_BLUE),
+        Phase::Confirm | Phase::Naming | Phase::Hidden => bar(cx - px(5), px(5), px(10), look::DARK_BLUE),
     }
 }
 
@@ -2331,6 +2670,14 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         WM_COMMAND => {
             let (id, code) = ((wp.0 & 0xFFFF) as i32, (wp.0 >> 16) as u32);
             with_ui(|ui| match id {
+                // Esc in the field is IDCANCEL.
+                ID_CANCEL | 2 if ui.pill.phase == Phase::Naming => {
+                    ui.pill.hide();
+                    give_back(ui);
+                    show_pill(ui);
+                }
+                ID_KEEP | ID_SEND if ui.pill.phase == Phase::Naming => keep_task(ui),
+                ID_KEEP => name_task(ui),
                 ID_NOW | ID_CANCEL => answer_confirm(ui, id == ID_NOW),
                 ID_ALLOW_TASK => {
                     if let Some((_, until, summary)) = &ui.pending
@@ -2462,6 +2809,12 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
             }
         }
         ToUi::Plan(action, result) => return on_plan(ui, action, result),
+        ToUi::Finished(request) => {
+            let keep = !request.trim().is_empty() && !saved::has(&ui.saved, &request);
+            ui.last_task = keep.then_some(request);
+            return; // its "Done" line comes next
+        }
+        ToUi::Update(result) => return on_update(ui, result),
     }
     if news {
         show_pill(ui);
@@ -2600,6 +2953,7 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 TIMER_PILL => with_ui(pill_tick),
                 TIMER_PILL_END => with_ui(pill_end),
                 TIMER_GLIDE => with_ui(glide_tick),
+                TIMER_UPDATE => with_ui(update_daily),
                 _ => None,
             };
             LRESULT(0)
@@ -2617,7 +2971,7 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let d = unsafe { &*(lp.0 as *const DRAWITEMSTRUCT) };
             let used = unsafe { GetWindowLongPtrW(d.hwndItem, GWLP_USERDATA) } != 0;
             let (kind, behind) = match d.CtlID as i32 {
-                ID_SEND | ID_SAVE => (Kind::Primary, look::BACK),
+                ID_SEND | ID_SAVE | ID_UPDATE => (Kind::Primary, look::BACK),
                 ID_STOP => (Kind::Danger, look::BACK),
                 id if (ID_MODES..ID_MODES + 4).contains(&id) => (Kind::Segment(used), look::TRAY),
                 _ => (Kind::Plain, look::BACK),
@@ -2937,7 +3291,7 @@ fn create_windows() -> Result<Windows, String> {
         w!("FreefallMain"),
         &format!("Freefall {}", crate::BUILD),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN,
-        [CW_USEDEFAULT, 0, 400, 556],
+        [CW_USEDEFAULT, 0, MAIN_SIZE[0], MAIN_SIZE[1]],
         None,
     )?;
     fit(main, MAIN_SIZE[0], MAIN_SIZE[1]);
@@ -2961,6 +3315,7 @@ fn create_windows() -> Result<Windows, String> {
         (ID_CORRECT, "Correct"),
         (ID_STOP, "Stop"),
         (ID_RESUME, "Resume"),
+        (ID_KEEP, "Save"),
     ] {
         let style = BS_OWNERDRAW as u32 | WS_TABSTOP.0;
         let b = control(pill, w!("BUTTON"), name, style, Default::default(), [0; 4], id);
@@ -2971,15 +3326,8 @@ fn create_windows() -> Result<Windows, String> {
     }
     let style = (ES_AUTOHSCROLL | ES_LEFT) as u32 | WS_TABSTOP.0;
     let field = control(pill, w!("EDIT"), "", style, Default::default(), [0; 4], ID_PILL_FIELD);
-    // SAFETY: our own control; the string is copied.
+    // SAFETY: our own control.
     unsafe {
-        let cue = wide(&tr("What should change?"));
-        SendMessageW(
-            field,
-            EM_SETCUEBANNER,
-            Some(WPARAM(1)),
-            Some(LPARAM(cue.as_ptr() as isize)),
-        );
         let _ = ShowWindow(field, SW_HIDE);
     }
     let overlay = window(
@@ -3043,10 +3391,16 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         inks: Vec::new(),
         pill_window: w.pill,
         pill: Pill::default(),
-        pages: build_main(w.main, "Ctrl+Space"),
+        pages: build_main(w.main, app::TALK_KEYS[0].0),
         worker,
         from_worker,
         settings: Settings::default(),
+        talk_keys: Some(0),
+        saved: Vec::new(),
+        last_task: None,
+        updating: None,
+        update: None,
+        install: false,
         plan: Default::default(),
         plan_busy: false,
         plan_stdin: None,
@@ -3085,6 +3439,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         append_history(w.main, l);
     }
     ui.settings.drive_allowed = true;
+    ui.settings.update_to = "9.9.9".into();
     ui.settings.mode = Mode::Drive;
     ui.pill.work("open youtube", "Working");
     show_pill(&mut ui);
@@ -3161,6 +3516,12 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
     ui.pill.on(&ToUi::Idle);
     show_pill(&mut ui);
     shoot("9-pill-done", w.pill, 12)?;
+    on_worker(&mut ui, ToUi::Finished("open youtube and play Dido".into()));
+    show_pill(&mut ui);
+    shoot("9b-pill-done-save", w.pill, 12)?;
+    name_task(&mut ui);
+    shoot("9c-pill-name", w.pill, 12)?;
+    ui.pill.say("Saved. To run it, say or type: run my music");
     ui.pill
         .fail("Stopped: command failed or denied: click (off_target_window)");
     show_pill(&mut ui);
@@ -3231,26 +3592,15 @@ fn run_inner() -> Result<(), String> {
         ink,
     } = create_windows()?;
 
-    // Ctrl+Space, or Ctrl+Shift+Space when another program has it (as on a
-    // Mac with more than one keyboard layout).
-    // SAFETY: a hot key for our own window.
-    let talk_keys = unsafe {
-        if RegisterHotKey(Some(main), HOTKEY_TALK, MOD_CONTROL | MOD_NOREPEAT, VK_SPACE.0 as u32).is_ok() {
-            "Ctrl+Space"
-        } else if RegisterHotKey(
-            Some(main),
-            HOTKEY_TALK,
-            MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
-            VK_SPACE.0 as u32,
-        )
-        .is_ok()
-        {
-            "Ctrl+Shift+Space"
-        } else {
-            "the talk keys (unavailable: another program has them)"
-        }
-    };
-    let pages = build_main(main, talk_keys);
+    let talk_keys = take_talk_keys(main, &settings.talk_keys);
+    let pages = build_main(main, talk_name(talk_keys));
+    if let Some(line) = talk_taken(&settings.talk_keys, talk_keys).filter(|_| talk_keys.is_some()) {
+        append_history(main, &line);
+    }
+    let saved = tasks_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map(|t| saved::parse(&t))
+        .unwrap_or_default();
     // SAFETY: our own window; the icons live as long as the process.
     unsafe {
         SendMessageW(
@@ -3295,6 +3645,12 @@ fn run_inner() -> Result<(), String> {
             worker: to_worker,
             from_worker: ui_rx,
             settings,
+            talk_keys,
+            saved,
+            last_task: None,
+            updating: None,
+            update: None,
+            install: false,
             plan: Default::default(),
             plan_busy: false,
             plan_stdin: None,
@@ -3317,6 +3673,9 @@ fn run_inner() -> Result<(), String> {
         let idle = format!("Idle. Screen goes to {audience} only while a task runs.");
         set_text(ui.main, ID_STATUS, &idle);
         show_page(ui, false);
+        update_daily(ui);
+        // SAFETY: a timer on our own window, each hour.
+        unsafe { SetTimer(Some(ui.main), TIMER_UPDATE, 3_600_000, None) };
     });
     // SAFETY: an out-of-context hook, called on this thread by its message loop.
     let foreground = unsafe {
@@ -3358,7 +3717,9 @@ fn run_inner() -> Result<(), String> {
     let _ = unsafe { UnhookWinEvent(foreground) };
     // Again after WM_DESTROY: it finds `Ui` in use when Quit comes under a menu
     // or message box of ours, and the join below would then never end.
+    let mut install = None;
     with_ui(|ui| {
+        install = ui.update.take().filter(|_| ui.install);
         live_ended(ui, None);
         let _ = ui.worker.send(ToWorker::Quit);
         answer_confirm(ui, false);
@@ -3369,5 +3730,8 @@ fn run_inner() -> Result<(), String> {
     let _ = unsafe { DestroyWindow(pill) };
     // Quit was sent on WM_DESTROY: wait for the worker to stop the brain it started.
     let _ = worker_thread.join();
+    if let Some(Err(e)) = install.map(|u| win::update::install(&u)) {
+        message_box(HWND::default(), &format!("Error: Update: {e}"), MB_ICONERROR);
+    }
     Ok(())
 }

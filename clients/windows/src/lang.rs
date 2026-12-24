@@ -198,6 +198,7 @@ const TABLE: &[(&str, &str)] = &[
         "in {} s. Choose Now to do it; otherwise Freefall does not.",
         "dans {} s. Cliquez sur Maintenant pour le faire ; sinon, Freefall ne le fait pas.",
     ),
+    ("Type in a password field", "Écrire dans un champ de mot de passe"),
     (
         "press return (the focused element is unknown)",
         "Appuyer sur Entrée (l'élément actif est inconnu)",
@@ -243,6 +244,101 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Ctrl+Space", "Ctrl+Espace"),
     ("Ctrl+Shift+Space", "Ctrl+Maj+Espace"),
+    ("Ctrl+Shift+F9", "Ctrl+Maj+F9"),
+    (
+        "{} is used by another program. To talk, hold {}.",
+        "{t} est déjà pris par un autre programme. Pour parler, maintenez {t}.",
+    ),
+    ("To talk, hold {}.", "Pour parler, maintenez {t}."),
+    (
+        "Saved. To run it, say or type: run {}",
+        "Enregistré. Pour la lancer, dites ou tapez : lance {}",
+    ),
+    (
+        "Name this task to run it again",
+        "Donnez un nom à cette tâche pour la relancer",
+    ),
+    ("For example: my music", "Exemple : ma musique"),
+    ("Tasks", "Tâches"),
+    ("Run", "Lancer"),
+    ("Delete", "Supprimer"),
+    ("No saved task yet", "Aucune tâche enregistrée"),
+    ("Save the last task...", "Enregistrer la dernière tâche..."),
+    (
+        "Delete the saved task \"{}\"?",
+        "Supprimer la tâche enregistrée « {} » ?",
+    ),
+    (
+        "The task cannot be saved: {}",
+        "La tâche n'a pas pu être enregistrée : {}",
+    ),
+    (
+        "The task cannot be deleted: {}",
+        "La tâche n'a pas pu être supprimée : {}",
+    ),
+    (
+        "Type a name with letters, for example: my music",
+        "Tapez un nom avec des lettres, par exemple : ma musique",
+    ),
+    (
+        "This name is too long: 40 characters at most.",
+        "Ce nom est trop long : 40 caractères au plus.",
+    ),
+    (
+        "This name is already used. Type another one.",
+        "Ce nom est déjà pris. Tapez-en un autre.",
+    ),
+    (
+        "32 tasks are saved already. Delete one first, with the Tasks button.",
+        "32 tâches sont déjà enregistrées. Supprimez-en une avec le bouton Tâches.",
+    ),
+    (
+        "Not saved: this task seems to hold a password, a card number or a key.",
+        "Non enregistrée : cette tâche semble contenir un mot de passe, un numéro de carte ou une clé.",
+    ),
+    ("Update", "Mettre à jour"),
+    ("Downloading…", "Télécharge…"),
+    ("Keys to hold to talk", "Touches pour parler"),
+    (
+        "Look for updates once a day (asks GitHub)",
+        "Chercher les mises à jour chaque jour (GitHub)",
+    ),
+    (
+        "Freefall {} is available: press Update to install it.",
+        "Freefall {} est disponible : cliquez sur Mettre à jour pour l'installer.",
+    ),
+    (
+        "The update is ready: press Update again when Freefall is idle.",
+        "La mise à jour est prête : cliquez encore sur Mettre à jour quand Freefall ne fait rien.",
+    ),
+    (
+        "Install Freefall {}?\n\nFreefall downloads it from GitHub, checks its signature and closes. Windows then asks for your permission and shows an unknown publisher: this app has no paid certificate.\n\nWhen it is installed, start Freefall again from the Start menu.",
+        "Installer Freefall {} ?\n\nFreefall la télécharge depuis GitHub, vérifie sa signature et se ferme. Windows demande ensuite votre autorisation et affiche un éditeur inconnu : cette appli n'a pas de certificat payant.\n\nUne fois l'installation finie, relancez Freefall depuis le menu Démarrer.",
+    ),
+    (
+        "the downloaded file changed on this computer, so it was not installed.",
+        "le fichier téléchargé a changé sur ce PC, il n'a donc pas été installé.",
+    ),
+    (
+        "The update check gave no answer.",
+        "La recherche de mise à jour n'a pas répondu.",
+    ),
+    (
+        "Could not reach GitHub. Check your connection and try again.",
+        "GitHub est injoignable. Vérifiez votre connexion et réessayez.",
+    ),
+    (
+        "GitHub did not answer within 10 seconds. Check your connection and try again.",
+        "GitHub n'a pas répondu en 10 secondes. Vérifiez votre connexion et réessayez.",
+    ),
+    (
+        "The download stopped early. Try again.",
+        "Le téléchargement s'est arrêté trop tôt. Réessayez.",
+    ),
+    (
+        "The update is not signed by Freefall's update key, so it was refused.",
+        "La mise à jour n'est pas signée par la clé de Freefall : elle est refusée.",
+    ),
     (
         "the talk keys (unavailable: another program has them)",
         "les touches pour parler (indisponibles : un autre programme les utilise)",
@@ -429,8 +525,8 @@ const TABLE: &[(&str, &str)] = &[
         "aucune fenêtre visible de « {} » ; ouvrez-la d'abord",
     ),
     (
-        "Background works in the app you are using: click that app, then ask again with Ctrl+Space, or set an app for Private mode.",
-        "Arrière-plan agit dans l'appli que vous utilisez : cliquez dans cette appli, puis redemandez avec Ctrl+Espace, ou choisissez une appli pour le mode privé.",
+        "Background works in the app you are using: click that app, then ask again with the talk keys, or set an app for Private mode.",
+        "Arrière-plan agit dans l'appli que vous utilisez : cliquez dans cette appli, puis redemandez avec les touches pour parler, ou choisissez une appli pour le mode privé.",
     ),
     ("cannot reach the brain: {}", "moteur injoignable : {}"),
     ("brain closed the session: {}", "le moteur a fermé la session : {}"),
@@ -489,6 +585,14 @@ const TABLE: &[(&str, &str)] = &[
         "vous n'avez pas accepté d'ouvrir ce lien",
     ),
     (
+        "the person did not agree to type in a password field",
+        "vous n'avez pas accepté la saisie dans un champ de mot de passe",
+    ),
+    (
+        "music and volume keys need drive mode on Windows",
+        "les touches de musique et de volume demandent le mode Drive",
+    ),
+    (
         "no Start menu app is named \"{}\"",
         "aucune appli du menu Démarrer ne s'appelle « {} »",
     ),
@@ -506,6 +610,7 @@ const TABLE: &[(&str, &str)] = &[
     // The vaguest.
     ("Done: {}", "Terminé : {}"),
     ("Stopped: {}", "Arrêté : {t}"),
+    ("Update: {}", "Mise à jour : {t}"),
     ("Error: {}", "Erreur : {t}"),
     ("Open {}", "Ouvrir {}"),
     ("mic on · {}", "micro ouvert · {t}"),

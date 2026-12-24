@@ -10,6 +10,7 @@ pub mod launch;
 pub mod look;
 pub mod monitor;
 pub mod probe;
+pub mod update;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;

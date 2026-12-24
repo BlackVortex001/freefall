@@ -165,7 +165,23 @@ const WINDOWS_SAFE_COMBOS: &[&[&str]] = &[
 /// Space and Return press whatever has keyboard focus.
 pub const FOCUS_KEYS: &[&str] = &["return", "space"];
 pub const SAFE_KEYS: &[&str] = &[
-    "up", "down", "left", "right", "tab", "escape", "pageup", "pagedown", "home", "end",
+    "up",
+    "down",
+    "left",
+    "right",
+    "tab",
+    "escape",
+    "pageup",
+    "pagedown",
+    "home",
+    "end",
+    // Music and sound.
+    "playpause",
+    "nexttrack",
+    "previoustrack",
+    "volumeup",
+    "volumedown",
+    "mute",
 ];
 pub const MODIFIER_KEYS: &[&str] = &["cmd", "control", "option", "shift", "fn"];
 pub const CHORD_MODIFIERS: &[&str] = &["cmd", "control", "option"];
