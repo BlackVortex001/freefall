@@ -49,9 +49,9 @@ def silence(seconds, rate=24000):
     return b"\0" * (int(seconds * rate) * 2)
 
 
-def jpeg(w=1280, h=831):
+def jpeg(w=1280, h=831, color="black"):
     b = BytesIO()
-    Image.new("RGB", (w, h), "black").save(b, "JPEG")
+    Image.new("RGB", (w, h), color).save(b, "JPEG")
     return b.getvalue()
 
 
@@ -311,6 +311,38 @@ def test_openai_reports_a_failed_reply_and_asks_again_for_a_refused_one():
     asyncio.run(run())
 
 
+def test_openai_sends_one_image_at_a_time():
+    """On a slow line, images sent before the last one arrived delayed the voice more and more."""
+
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        heard = asyncio.Queue()
+        backend._ws = Mock(recv=heard.get, send=AsyncMock())
+        frames = [Frame(jpeg(64, 40, c), 64, 40, 0.0, seq=i) for i, c in enumerate(("black", "white"), 1)]
+        session = Mock()
+        session.ring.wait_for = AsyncMock(side_effect=frames)
+        session.ring.newest.side_effect = frames
+        session.frame_hold.return_value = None
+        agent = LiveAgent(session, backend, None, None)
+        agent.frame_gap = lambda: 0
+
+        async def listen():
+            async for _ in backend.events():
+                pass
+
+        loops = [asyncio.create_task(agent._frames()), asyncio.create_task(listen())]
+        await asyncio.sleep(0.3)
+        before = backend.frames_sent
+        await heard.put(json.dumps({"type": "conversation.item.added", "item": {"id": "img_000001"}}))
+        await asyncio.sleep(0.3)
+        for t in loops:
+            t.cancel()
+        await asyncio.gather(*loops, return_exceptions=True)
+        return before, backend.frames_sent
+
+    assert asyncio.run(run()) == (1, 2)
+
+
 def test_live_ends_when_the_model_can_no_longer_be_heard():
     async def run():
         session = Mock(live_stop=AsyncMock())
@@ -367,6 +399,7 @@ def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
         session.frame_hold.return_value = None  # no frame is held
         backend = OpenAIRealtimeBackend(api_key="k")
         backend.keep_images = limit
+        backend.image_wait_s = 0  # nobody answers here
         backend._ws = AsyncMock()
         agent = LiveAgent(session, backend, None, None)
         agent.frame_gap = lambda: 0

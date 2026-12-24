@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import time
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
@@ -53,6 +54,7 @@ class OpenAIRealtimeBackend:
     audio_rate = 24_000
     prefers_crops = True
     keep_images = 2
+    image_wait_s = 10.0  # for the server to say it has an image, at most
     vendor = "openai"
     function_call_event = "response.output_item.done"
 
@@ -83,6 +85,9 @@ class OpenAIRealtimeBackend:
         self._images: list[str] = []
         self._crops_since_full = 0
         self._seq = 0
+        # Until then (monotonic), the last image is still on its way. On a slow
+        # line a second one would delay the voice behind it more and more.
+        self.image_until = 0.0
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
@@ -138,6 +143,7 @@ class OpenAIRealtimeBackend:
         self._ws = await self._cm.__aenter__()
         await self._send(self.session_update(system, tools))
         self._images.clear()
+        self.image_until = 0.0
         self._crops_since_full = 0
         self._reply_owed = False
         self.prefers_crops = False  # no full screen in the new conversation yet
@@ -167,6 +173,7 @@ class OpenAIRealtimeBackend:
         content = [self.image_content(frame)]
         if note:
             content.insert(0, {"type": "input_text", "text": note})
+        self.image_until = time.monotonic() + self.image_wait_s
         await self._send(
             {
                 "type": "conversation.item.create",
@@ -221,6 +228,9 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("transcript_in", text=ev.get("delta", ""))
             elif kind == "conversation.item.input_audio_transcription.completed":
                 yield LiveEvent("transcript_in", text=ev.get("transcript", ""), final=True)
+            elif kind == "conversation.item.added":
+                if (ev.get("item") or {}).get("id") == f"img_{self._seq:06d}":
+                    self.image_until = 0.0
             elif kind == "input_audio_buffer.speech_started":
                 yield LiveEvent("activity", active=True)
             elif kind == "input_audio_buffer.speech_stopped":
@@ -251,6 +261,7 @@ class OpenAIRealtimeBackend:
                 yield LiveEvent("turn_complete")
             elif kind == "error":
                 err = ev.get("error") or {}
+                self.image_until = 0.0  # it may be the image that was refused
                 if err.get("code") == "conversation_already_has_active_response":
                     self._reply_owed = True
                     continue

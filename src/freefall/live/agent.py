@@ -468,7 +468,13 @@ class LiveAgent:
                     await self.backend.send_frame(f)  # keeps the 120 s idle timer away
                 continue
             # Wait out the gap, but wake early when the user starts talking.
-            while (wait := self.frame_gap() - (time.monotonic() - last_sent)) > 0:
+            # One image on the line at a time (`image_until`), so the voice is not stuck behind several.
+            while (
+                wait := max(
+                    self.frame_gap() - (time.monotonic() - last_sent),
+                    getattr(self.backend, "image_until", 0.0) - time.monotonic(),
+                )
+            ) > 0:
                 await asyncio.sleep(min(wait, 0.1))
             f = ring.newest()
             last_seq = f.seq
