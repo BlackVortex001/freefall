@@ -23,8 +23,8 @@ use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateBitmap, CreateDIBSection, CreatePen, CreateRoundRectRgn,
     CreateSolidBrush, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_EDITCONTROL, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, DeleteObject, Ellipse, EndPaint, FillRect, GetDC, GetStockObject, HBRUSH, HDC, InvalidateRect,
-    LineTo, MoveToEx, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, Polygon, Polyline, Rectangle, ReleaseDC, RoundRect,
-    SelectObject, SetBkColor, SetTextColor, SetWindowRgn,
+    LineTo, MoveToEx, NULL_BRUSH, PAINTSTRUCT, PS_SOLID, Polygon, Polyline, RDW_ALLCHILDREN, RDW_INVALIDATE, Rectangle,
+    RedrawWindow, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetTextColor, SetWindowRgn,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -2606,7 +2606,8 @@ fn show_pill(ui: &mut Ui) -> bool {
         }
         let mut old = RECT::default();
         let _ = GetWindowRect(h, &mut old);
-        if (old.right - old.left, old.bottom - old.top) != (w, height) {
+        let resized = (old.right - old.left, old.bottom - old.top) != (w, height);
+        if resized {
             let round = px(52);
             SetWindowRgn(
                 h,
@@ -2623,7 +2624,10 @@ fn show_pill(ui: &mut Ui) -> bool {
             height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        if changed {
+        if resized {
+            // Its buttons too: the old shape cut what they drew.
+            let _ = RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        } else if changed {
             let _ = InvalidateRect(Some(h), None, false);
         }
 
