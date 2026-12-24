@@ -128,10 +128,11 @@ menu-bar popover:
   Manager as `Freefall:<ENV NAME>` and is handed only to the brain this app
   starts, as its environment (never written to a file or sent anywhere).
 - **The log.** `%LOCALAPPDATA%\Freefall\logs\freefall.log` (at most 1 MB, plus
-  the one before) says what happened and when: requests, replies, steps,
-  errors, how long the sound waited, and what the brain printed. No sound,
-  picture, typed text or key goes in, and nothing sends it. Settings > Copy
-  the log puts its last lines on the clipboard.
+  the one before) says what happened and when: the kinds of steps, how
+  long they took, how they ended and the error codes. Of a request, a reply, a
+  typed text or an unknown line it keeps only the length (`journal.rs`), so it
+  can be shared, and nothing sends it. Settings > Copy the log puts its last
+  lines on the clipboard, also without what an older version wrote.
 - **The brain.** The app finds or starts the brain the way `freefall-windows`
   does (`brain.rs`, below): the installed brain next to `bin\`, with a fresh
   owner token it must prove before any frame is sent and

@@ -11,7 +11,6 @@ use freefall_client_core::plan::Mapping;
 use freefall_client_core::protocol::brain::{LiveState, Speaker};
 use freefall_client_core::protocol::{BrainEvent, Mode};
 
-use crate::journal;
 use crate::lang::tr;
 use crate::update::Update;
 
@@ -846,19 +845,17 @@ pub fn tone(line: &str) -> Tone {
 }
 
 /// What the log says of news for the window; None: nothing new, or too much.
+/// `journal` takes out what is private.
 pub fn logged(m: &ToUi) -> Option<(&'static str, String)> {
     let app = |s: String| Some(("app", s));
     match m {
         ToUi::Status(s) => app(format!("status: {s}")),
         ToUi::Line(s) | ToUi::Note(s) if s.is_empty() => None,
-        // What was looked for on the screen can quote what was typed.
-        ToUi::Line(s) if s.starts_with("Not verified: ") => app("Not verified".into()),
-        ToUi::Line(s) if s.starts_with("Partly done: ") => app("Partly done".into()),
         ToUi::Line(s) | ToUi::Note(s) => app(s.clone()),
         ToUi::MicOn => Some(("voice", "the microphone records".into())),
         ToUi::Halted(why) => app(format!("halted: {why}")),
         ToUi::Say(s) => app(format!("says: {s}")),
-        ToUi::Confirm { summary, seconds, .. } => app(format!("asks ({seconds:.0} s): {}", journal::untyped(summary))),
+        ToUi::Confirm { summary, seconds, .. } => app(format!("asks ({seconds:.0} s): {summary}")),
         ToUi::Held(h) => app(format!("on hold: {h:?}")),
         ToUi::Idle => app("idle".into()),
         ToUi::Point(..) | ToUi::Ink(_) | ToUi::Finished(_) => None, // the steps are logged where they run
@@ -1001,9 +998,7 @@ mod tests {
             seconds: 9.0,
             reply,
         };
-        assert_eq!(logged(&ask).unwrap().1, "asks (9 s): type");
-        let end = ToUi::Line("Partly done: typed my secret. Not on screen: b.".into());
-        assert_eq!(logged(&end).unwrap().1, "Partly done");
+        assert_eq!(logged(&ask).unwrap().1, "asks (9 s): type \"my secret\"");
     }
 
     #[test]

@@ -495,7 +495,7 @@ fn worker(
         let show = ui.clone();
         c.set_command_observer(Box::new(move |cmd, at, mapping| {
             pill_through(pill, true);
-            journal::note("step", &format!("{} {}", cmd.cmd_id, journal::untyped(&cmd.line)));
+            journal::note("step", &format!("{} {}", cmd.cmd_id, cmd.line));
             match mapping.and_then(|m| app::ink(&cmd.line, &m)) {
                 Some(ink) => show(ToUi::Ink(ink)),
                 // Without the text it types: that can be private.
@@ -731,16 +731,11 @@ fn worker(
             .and_then(|_| c.pump(wait));
         pill_through(pill, false);
         for line in c.log.drain(..) {
-            // The question quotes what would be typed; an error names an app.
-            let question = line.starts_with("confirm ");
-            journal::note("app", if question { journal::untyped(&line) } else { &line });
+            journal::note("app", &line);
         }
         for r in c.results.drain(..) {
             let how = r.error.as_deref().unwrap_or("done");
-            // Which app a name opened: "Google" may be another one than meant.
-            let opened = r.observed.as_ref().and_then(|o| o["opened_app"].as_str());
-            let opened = opened.map(|app| format!(": {app}")).unwrap_or_default();
-            journal::note("step", &format!("{} {how}{opened}", r.cmd_id));
+            journal::note("step", &format!("{} {how}", r.cmd_id));
         }
         if c.stopped() {
             ui(ToUi::Held(None));
@@ -757,7 +752,7 @@ fn worker(
                     planning = true;
                 }
                 if let BrainEvent::TaskUpdated(t) = &event {
-                    journal::note("task", &format!("{}: {}", t.state, t.title));
+                    journal::note("task", &format!("{} #{}: {}", t.state, t.task_id, t.title));
                 }
                 match &event {
                     // About a session that the person has already replaced.
@@ -2306,7 +2301,7 @@ fn log_clicked(ui: &mut Ui) {
         Ok(path) => message_box(
             ui.main,
             &format!(
-                "The end of the log is copied: paste it (Ctrl+V) to the person who helps you.\n\nIt has your requests, the replies, the times and the errors. It has no sound, no picture and no key. Read it before you share it.\n\nThe whole log is here:\n{}",
+                "The end of the log is copied: paste it (Ctrl+V) to the person who helps you.\n\nIt has the times, the kinds of steps and the error codes. It has none of your requests, the replies or what was typed, no sound, no picture and no key.\n\nCopy it from here rather than the file: an older version may have written your requests there.\n\nThe whole log is here:\n{}",
                 path.display()
             ),
             MB_OK | MB_ICONINFORMATION,
@@ -3948,12 +3943,16 @@ fn run_inner() -> Result<(), String> {
     journal::note(
         "app",
         &format!(
-            "Freefall {} started: {}, {:?}, private \"{}\", language \"{}\"",
+            "Freefall {} started: {}, {:?}, private {}, language {}",
             crate::BUILD,
             settings.model,
             settings.mode,
-            settings.private,
-            settings.language
+            if settings.private.is_empty() { "off" } else { "on" },
+            if settings.language.is_empty() {
+                "auto"
+            } else {
+                &settings.language
+            },
         ),
     );
     let Windows {

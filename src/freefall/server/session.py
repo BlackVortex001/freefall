@@ -33,7 +33,7 @@ from ..clock import SessionClock
 from ..commands import MAX_TYPE_CHARS, quote
 from ..decide import Question, get_decider
 from ..providers import get_provider
-from ..redact import error_text, redact
+from ..redact import error_text, log_code, redact
 from ..safety.acting import AgentActing, LockUnavailable
 from ..safety import egress
 from ..safety.gate import TypedLine
@@ -180,7 +180,8 @@ def _point(value):
 
 
 def log(line: str) -> None:
-    """One line on stderr: the app keeps the brain's stderr as brain.log."""
+    """One line on stderr: the app keeps the brain's stderr as brain.log.
+    Ids, times, outcomes and codes only (`log_code`): that log is shared."""
     print(line, file=sys.stderr, flush=True)
 
 
@@ -781,12 +782,12 @@ class Session:
 
     async def audio_error(self, short: str, detail: str, fallback: bool = False) -> None:
         """A push-to-talk failure: `short` is the whole line the app's overlay
-        shows (at most OVERLAY_CHARS), `detail` the reason, kept for brain.log.
+        shows (at most OVERLAY_CHARS), `detail` the reason; brain.log gets its code.
         `fallback`: this computer's speech-to-text could not transcribe the
         recording, so the app may transcribe its own copy on device
         (`speech_fallback`, Apple's on-device speech on macOS)."""
         self.last_error = detail
-        log(f"push to talk: {short} {redact(detail)}" if detail != short else f"push to talk: {short}")
+        log(f"push to talk: {log_code(detail)}")
         await self.emit("error", code="audio", message=short, **({"speech_fallback": True} if fallback else {}))
 
     async def receive(self, msg):
@@ -1442,7 +1443,7 @@ class Session:
                     message = with_hint(message, slow_local_hint(self.cfg, self.platform))
                 self.tasks.note(failure_note(result, message), t.id)
                 self.stopped.add(t.id)
-                log(f"task {t.id} {result.status}: {message}")
+                log(f"task {t.id} {result.status}: {log_code(result.error or '')}")
                 await self.emit("error", code=result.status, message=message)
         except TimeoutError:
             if self.paused:
@@ -1451,7 +1452,7 @@ class Session:
                 message = with_hint("Task exceeded its time limit", slow_local_hint(self.cfg, self.platform))
             self.stopped.add(t.id)
             self.tasks.note(message, t.id)
-            log(f"task {t.id} timeout: {message}")
+            log(f"task {t.id} timeout: {'paused too long' if self.paused else 'time limit'}")
             await self.emit("error", code="timeout", message=message)
         except asyncio.CancelledError:
             await self._cancelled_job(t)
@@ -1478,7 +1479,7 @@ class Session:
             message = with_hint(message, slow_local_hint(self.cfg, getattr(self, "platform", None)))
         self.stopped.add(t.id)
         self.tasks.note(message, t.id)
-        log(f"task {t.id} failed: {message}")
+        log(f"task {t.id} failed: {log_code(exc)}")
         await self.emit("error", code="task", message=message)
 
     # ------------------------------------------------------- instant commands
@@ -1637,7 +1638,7 @@ class Session:
             try:
                 spec = egress.check("live provider", provider, cfg)
             except ValueError as exc:
-                log(f"refused live.start: {exc}")
+                log(f"refused live.start: {log_code(exc)}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
         if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
@@ -1698,7 +1699,7 @@ class Session:
                 # redact() scrubs URL credentials and the proxy passwords in use.
                 reason = " ".join(redact(f"{type(exc).__name__}: {exc}").split())[:300]
                 first_reason = first_reason or reason
-                print(f"Live startup failed ({redact(candidate)}): {reason}", file=sys.stderr, flush=True)
+                log(f"Live startup failed ({redact(candidate)}): {log_code(exc)}")
                 if backend is not None:
                     with suppress(Exception):  # keep the original startup error
                         await backend.close()
@@ -1972,7 +1973,7 @@ class Session:
                         try:
                             args[kind] = egress.check(kind, args[kind], self.cfg)
                         except ValueError as exc:
-                            log(f"refused run_task: {exc}")
+                            log(f"refused run_task: {log_code(exc)}")
                             raise
                 return await self.start(**args, user=False)  # an MCP client, not the user
             case "act":

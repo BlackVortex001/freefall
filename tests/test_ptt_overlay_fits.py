@@ -82,10 +82,11 @@ def test_no_local_whisper_server_fits_and_logs_the_detail(offline, monkeypatch, 
     err, last_error = _listen(Config(stt="whisper-local", provider="fake:scripted", decider="local"), monkeypatch)
     assert err == {"code": "audio", "message": "No local Whisper server. See Settings.", "speech_fallback": True}
     assert len(err["message"]) <= LIMIT
-    # The detail is in brain.log (stderr) and last_error, not in the overlay.
+    # The detail is in last_error only: not in the overlay, nor in the log, which is shared.
     log = capsys.readouterr().err
     # Windows times out on a closed loopback port; macOS and Linux refuse the connection.
-    assert any(f"No local Whisper server answers at 127.0.0.1:{port} ({e})" in log for e in CONNECT_FAILS)
+    assert any(f"No local Whisper server answers at 127.0.0.1:{port} ({e})" in last_error for e in CONNECT_FAILS)
+    assert f"127.0.0.1:{port}" not in log
     assert f"127.0.0.1:{port}" in last_error and "Settings > Voice" in last_error
 
 

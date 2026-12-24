@@ -301,8 +301,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Downloading…", "Télécharge…"),
     ("Copy the log", "Copier le journal"),
     (
-        "The end of the log is copied: paste it (Ctrl+V) to the person who helps you.\n\nIt has your requests, the replies, the times and the errors. It has no sound, no picture and no key. Read it before you share it.\n\nThe whole log is here:\n{}",
-        "La fin du journal est copiée : collez-la (Ctrl+V) à la personne qui vous aide.\n\nIl contient vos demandes, les réponses, les temps et les erreurs. Il ne contient ni son, ni image, ni clé. Relisez-le avant de le partager.\n\nLe journal complet est ici :\n{}",
+        "The end of the log is copied: paste it (Ctrl+V) to the person who helps you.\n\nIt has the times, the kinds of steps and the error codes. It has none of your requests, the replies or what was typed, no sound, no picture and no key.\n\nCopy it from here rather than the file: an older version may have written your requests there.\n\nThe whole log is here:\n{}",
+        "La fin du journal est copiée : collez-la (Ctrl+V) à la personne qui vous aide.\n\nIl contient les temps, les types d'étapes et les codes d'erreur. Il ne contient ni vos demandes, ni les réponses, ni ce qui a été saisi, ni son, ni image, ni clé.\n\nCopiez-le d'ici plutôt que depuis le fichier : une ancienne version a pu y écrire vos demandes.\n\nLe journal complet est ici :\n{}",
     ),
     ("Keys to hold to talk", "Touches pour parler"),
     ("Updates at each start (GitHub)", "Mises à jour au démarrage (GitHub)"),

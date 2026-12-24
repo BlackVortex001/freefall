@@ -319,6 +319,33 @@ def _url_origin(match: re.Match[str]) -> str:
     return f"{parts.scheme}://{host}{f':{port}' if port else ''}{rest}{tail}"
 
 
+# The causes a log may name. clients/windows/src/journal.rs has the same list.
+LOG_CODES = frozenset(
+    """
+    acting_lock agent_acting
+    400 401 403 404 408 409 413 422 429 500 502 503 504 529 HTTP background_focus bad_command bad_event bad_key
+    dry_run_only element_disabled guide_mode missing_key no_frame_mapping no_target_app off_target_app
+    off_target_window stale_target killswitch killed withdrawn secure_field user_input audio audio_busy
+    audio_empty insufficient_quota invalid_api_key model_not_found rate_limit_exceeded context_length_exceeded
+    session_expired RESOURCE_EXHAUSTED PERMISSION_DENIED UNAUTHENTICATED CERTIFICATE_VERIFY_FAILED OPENAI_API_KEY
+    GEMINI_API_KEY ANTHROPIC_API_KEY python-socks APIConnectionError APIStatusError APITimeoutError AssertionError
+    AttributeError AuthenticationError BadRequestError CancelledError ConnectError ConnectTimeout
+    ConnectionClosedError ConnectionError ConnectionRefusedError ConnectionResetError FileNotFoundError
+    HTTPStatusError IndexError InternalServerError InvalidProxy InvalidStatus KeyError NotFoundError OSError
+    PermissionDeniedError PermissionError ProxyError RateLimitError ReadError ReadTimeout RuntimeError
+    SSLCertVerificationError SSLError TimeoutError TypeError ValueError gaierror
+    """.split()
+)
+
+
+def log_code(problem: BaseException | str) -> str:
+    """What a log that can be shared says of a failure: its known codes, never
+    its text, which can quote a request, a link, a screen or a key."""
+    text = f"{type(problem).__name__} {problem}" if isinstance(problem, BaseException) else problem
+    found = dict.fromkeys(w for w in re.split(r"[^A-Za-z0-9_-]+", text) if w in LOG_CODES)
+    return " ".join(found) or "unknown cause"
+
+
 def error_text(exc: BaseException, limit: int = 300) -> str:
     """One line that names what went wrong in `exc`, safe to show and log.
 

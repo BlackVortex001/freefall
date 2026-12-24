@@ -875,7 +875,8 @@ class LiveAgent:
         )
         # How old the screen was that the model chose this step on.
         age = f", on a picture {(t0 - seen) * 1000:.0f} ms old" if seen > float("-inf") else ""
-        self._say(f"{ev.name}: {'ok' if result.get('ok', True) else 'failed'} in {(done - t0) * 1000:.0f} ms{age}")
+        name = ev.name if any(t.name == ev.name for t in TOOLS) else "unknown tool"
+        self._say(f"{name}: {'ok' if result.get('ok', True) else 'failed'} in {(done - t0) * 1000:.0f} ms{age}")
         await self._reply(ev, result)
         spoke = any(why in str(result.get("error")) for why in (SPOKE, ON_HOLD, SUSPENDED))  # they know why
         if not result.get("ok", True) and not spoke and getattr(self.s, "platform", None) == "windows":
