@@ -35,6 +35,7 @@ from time import perf_counter
 
 import httpx
 
+from .. import spend
 from ..providers._http import client
 from .base import MalformedDecision
 from .structured import answers, levels, validate
@@ -172,6 +173,7 @@ class GeminiDecider:
             raise RuntimeError(f"Gemini Decisions answered HTTP {response.status_code}")
         if response.status_code >= 400:
             raise MalformedDecision(f"Gemini Decisions answered HTTP {response.status_code}")
+        spend.unknown("verification", "gemini")
         try:
             reply = response.json()
             result = answers(questions, rows(questions, reply), self.name, start)

@@ -24,8 +24,8 @@ use windows::Win32::Graphics::Gdi::{
     CreateSolidBrush, DIB_RGB_COLORS, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_EDITCONTROL, DT_SINGLELINE, DT_VCENTER,
     DT_WORDBREAK, DeleteObject, Ellipse, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetStockObject, HBRUSH, HDC,
     InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, MoveToEx, NULL_BRUSH,
-    PAINTSTRUCT, PS_SOLID, Polygon, Polyline, RDW_ALLCHILDREN, RDW_INVALIDATE, Rectangle, RedrawWindow, ReleaseDC,
-    RoundRect, SelectObject, SetBkColor, SetTextColor, SetWindowRgn,
+    PAINTSTRUCT, PS_SOLID, Polygon, Polyline, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, Rectangle, RedrawWindow,
+    ReleaseDC, RoundRect, SelectObject, SetBkColor, SetTextColor, SetWindowRgn,
 };
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -1101,7 +1101,9 @@ fn live_began(ui: &mut Ui) {
             let _ = last.join();
         }
         // Open again for the brain, before the first sound. No news when it was.
-        let _ = live_line(&line).clone().map(|l| l.mute(false));
+        // As below, the lock is free again before it waits for the brain.
+        let open = live_line(&line).clone();
+        let _ = open.map(|l| l.mute(false));
         let mut sound = app::Sound::default();
         let send = |pcm: Vec<u8>| {
             // On its own line of code: the lock is free again before the send.
@@ -1557,9 +1559,6 @@ fn begin(ui: &mut Ui, task: &str, step: &str) {
     set_field(ui.pill_window, ID_PILL_FIELD, "");
     ui.pill.work(task, step);
     set_text(ui.main, ID_STATUS, step);
-    // SAFETY: plain reads: now, and when Windows got the click or key handled here.
-    let took = unsafe { GetTickCount().wrapping_sub(GetMessageTime() as u32) };
-    journal::note("app", &format!("shown in {took} ms"));
     if ui.settings.mode == Mode::Drive {
         // SAFETY: our own window.
         unsafe {
@@ -1567,6 +1566,13 @@ fn begin(ui: &mut Ui, task: &str, step: &str) {
         }
     }
     show_pill(ui);
+    // SAFETY: our own window, painted now; plain reads: the time, and when
+    // Windows got the click or key handled here.
+    let took = unsafe {
+        let _ = RedrawWindow(Some(ui.pill_window), None, None, RDW_UPDATENOW | RDW_ALLCHILDREN);
+        GetTickCount().wrapping_sub(GetMessageTime() as u32)
+    };
+    journal::note("app", &format!("shown in {took} ms"));
 }
 
 // ------------------------------------------------------------------- windows

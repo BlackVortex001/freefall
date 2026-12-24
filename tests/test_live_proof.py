@@ -289,6 +289,11 @@ def test_which_sentences_claim_ask_or_admit():
         "I've typed it",
         "The file was saved.",
         "Terminé",
+        "Saved.",
+        "Saved it as report.xlsx.",
+        "Sent!",
+        "Notepad ouvert.",
+        "Désolé pour l'attente. Fichier enregistré.",
     ):
         assert claims(text) and not asks(text) and not admits(text), text
     for text in ("J'ai bien compris.", "Il est dix heures.", "C'est Tokyo.", "The capital is Tokyo."):
@@ -296,4 +301,7 @@ def test_which_sentences_claim_ask_or_admit():
     assert asks("Quel montant ?") and asks("Tu veux 10, 20 ou 30 ?")
     assert not asks("A4 affiche 60. Autre chose ?") and not asks("A4 affiche 60, autre chose ?")
     assert admits("Je n'ai pas trouvé Excel.") and admits("I couldn't open it.")
+    assert admits("Désolé, je n'ai pas enregistré le fichier.")
     assert not admits("Je n'ai pas vu le menu mais A4 affiche 60.")
+    assert not admits("Désolé pour l'attente, A4 contient 60.")
+    assert not asks("A4 affiche 60 et que veux-tu ensuite ?")

@@ -174,6 +174,14 @@ pub struct Field {
     pub id: Vec<i32>,
 }
 
+/// Every OS seam a client needs, boxed so the session is OS-neutral.
+pub struct Backends {
+    pub capture: Box<dyn Capture>,
+    pub ax: Box<dyn Accessibility>,
+    pub input: Box<dyn Input>,
+    pub probe: Box<dyn ProcessProbe>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_paste;
@@ -208,12 +216,4 @@ mod tests {
             assert!(!is_paste(name), "{name}");
         }
     }
-}
-
-/// Every OS seam a client needs, boxed so the session is OS-neutral.
-pub struct Backends {
-    pub capture: Box<dyn Capture>,
-    pub ax: Box<dyn Accessibility>,
-    pub input: Box<dyn Input>,
-    pub probe: Box<dyn ProcessProbe>,
 }

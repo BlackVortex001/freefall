@@ -13,13 +13,17 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import typing
 from dataclasses import dataclass, field
 
 from ..brain.loop import MAX_EXPECTED, SEEN_NO, SEEN_YES, VERIFY_S, RunResult
 from ..brain.prompt import plain_note
 from ..capture.ring import shows_after
-from ..decide.base import result_shown, step_done
+from ..decide.base import Decider, result_shown, step_done
 from .base import LiveEvent
+
+if typing.TYPE_CHECKING:
+    from .agent import LiveAgent
 
 WORKING = "Still working: nothing is checked yet"
 NOT_CHECKED = "refused: the screen was not checked for this yet. Say it in your reply: Freefall shows it once it is"
@@ -36,9 +40,22 @@ CLAIMS = re.compile(
     rf"|\b(?:est|sont|a été|ont été|is|are|was|were|been)\b.{{0,30}}\b(?:{_DONE})(?:e?s?)\b",
     re.IGNORECASE,
 )
+# Without a verb: "Saved.", "Fichier enregistré !", "Opened it for you."
+SHORT = re.compile(rf"^(?:{_DONE})(?:e?s?)\b|\b(?:{_DONE})(?:e?s?)$", re.IGNORECASE)
+NOT = re.compile(r"\b(?:pas|not|never|jamais|rien|nothing)\b|n't\b", re.IGNORECASE)
 FAILS = re.compile(
-    r"\bje n(?:e |'ai |'arrive )|\bimpossible\b|\bn'a pas\b|\béchou|\béchec|\bdésolé"
-    r"|\b(?:couldn't|could not|can't|cannot|unable|failed|didn't|did not|sorry)\b",
+    r"\bje n(?:e |'ai |'arrive )|\bimpossible\b|\bn'a pas\b|\béchou|\béchec|\bn'est pas\b"
+    r"|\b(?:couldn't|could not|can't|cannot|unable|failed|didn't|did not|isn't|is not)\b",
+    re.IGNORECASE,
+)
+
+
+SORRY = re.compile(
+    r"^(?:(?:je suis |i'm |i am )?(?:vraiment |very |so )?(?:désolée?|sorry)|excus\w+(?:-moi)?)$", re.IGNORECASE
+)
+# "A4 shows 60 and what next?": a statement, then a question.
+THEN_ASKS = re.compile(
+    r"\b(?:et|and|mais|but|alors|so)\s+(?:que|qu'|quel|comment|où|est-ce|veux|voulez|dois|what|which|how|where|do|should|shall)",
     re.IGNORECASE,
 )
 
@@ -48,18 +65,27 @@ def _plain(text: str) -> str:
 
 
 def claims(text: str) -> bool:
-    return bool(CLAIMS.search(_plain(text)))
+    text = _plain(text)
+    parts = [p.strip() for p in re.split(r"[.!?;:,…]", text)]
+    return bool(CLAIMS.search(text)) or any(SHORT.search(p) and not (FAILS.search(p) or NOT.search(p)) for p in parts)
 
 
 def asks(text: str) -> bool:
     """One question and nothing else: a statement before it could be a claim."""
     text = _plain(text)
-    return text.endswith("?") and not re.search(r"[.!?;:…]|,(?! ?\d)", text[:-1].strip()) and not claims(text)
+    return (
+        text.endswith("?")
+        and not re.search(r"[.!?;:…]|,(?! ?\d)", text[:-1].strip())
+        and not THEN_ASKS.search(text)
+        and not claims(text)
+    )
 
 
 def admits(text: str) -> bool:
     """It only says that something did not work."""
-    return bool(FAILS.search(_plain(text))) and not claims(text) and not re.search(r"\b(?:mais|but)\b", text, re.I)
+    parts = [p.strip() for p in re.split(r"[.!?;:,…]|\b(?:mais|but|et|and)\b", _plain(text), flags=re.I)]
+    said = [p for p in parts if p and not SORRY.search(p)]
+    return bool(said) and all(FAILS.search(p) for p in said) and not claims(text)
 
 
 @dataclass
@@ -87,7 +113,7 @@ class Reply:
 class Announcer:
     """Holds the replies of one LiveAgent until they may leave."""
 
-    def __init__(self, agent, verifier=None):
+    def __init__(self, agent: LiveAgent, verifier: Decider | None = None):
         self.a = agent
         self.verifier = verifier
         self.said: dict[int, str] = {}
@@ -108,7 +134,7 @@ class Announcer:
         if self.job in ("done", "failed"):
             self.job = ""
 
-    def acting(self, turn: int, expect) -> None:
+    def acting(self, turn: int, expect: str | list[str] | None) -> None:
         r = self._at(turn)
         if r.verdict:  # it goes on after an answer
             r.verdict = ""

@@ -5,6 +5,7 @@ from time import perf_counter
 
 import httpx
 
+from .. import spend
 from ..providers._http import client
 from ..providers.openai_responses import image_part
 from .structured import answers, levels, validate
@@ -50,6 +51,7 @@ class OpenAIDecisions:
             timeout=httpx.Timeout(30.0, connect=10.0),
         )
         response.raise_for_status()
+        spend.unknown("verification", self.name)
         return answers(questions, response.json()["answers"], self.name, start)
 
 

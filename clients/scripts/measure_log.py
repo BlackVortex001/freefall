@@ -78,6 +78,11 @@ def measure(lines) -> Log:
         if name in marks:
             out[name].append(t - marks.pop(name))
 
+    def unpaid():
+        """A Live session that ended before it could say its cost."""
+        if marks.pop("live cost", None) is not None:
+            out.costs.setdefault(("live", "unknown"), []).append(None)
+
     def first(task, t=None):
         """Its first act at `t`; None when there is none, or it is another's."""
         if task.kind and t is not None:
@@ -93,6 +98,7 @@ def measure(lines) -> Log:
 
     def lose():
         """The app stopped or its session ended: nothing open can end now."""
+        unpaid()
         for name in marks:
             out.missing[name] += 1
         for task in [*asked, *tasks.values()]:
@@ -138,10 +144,15 @@ def measure(lines) -> Log:
             elif p := PICTURE.search(what):
                 out["picture age"].append(float(p[1]))
             elif c := COST.match(what):
+                if c[1] == "live":
+                    marks.pop("live cost", None)
                 out.costs.setdefault((c[1], c[2]), []).append(float(c[3]) if c[3] else None)
         elif who == "app":
             if what.startswith("Freefall ") and " started: " in what:
                 lose()
+            elif what == "Live is on":
+                unpaid()
+                marks["live cost"] = t
             elif s := SHOWN.match(what):
                 out["input to display"].append(float(s[1]))
             elif s := BLOCKED.match(what):

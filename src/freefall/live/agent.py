@@ -544,8 +544,8 @@ class LiveAgent:
     async def mute(self, on: bool) -> None:
         """Close the microphone, or open it again. Nothing recorded before
         leaves after `live.muted`: the waiting pieces are dropped, also the one
-        that waits for the connection. What the provider has cannot be called
-        back. It then gets a second of silence, so that words cut short still
+        that waits for the connection. What the provider has, or the open
+        connection already took to send, cannot be called back. It then gets a second of silence, so that words cut short still
         get their answer, but only while the microphone stays closed."""
         if on != self.muted:
             self.muted = on

@@ -222,6 +222,15 @@ def test_the_same_value_goes_only_into_another_known_cell(monkeypatch, how, seco
     assert sheet.cells == cells
 
 
+def test_a_refused_cell_does_not_close_the_others(monkeypatch):
+    done = 'done "10 and 10"\n'
+    turns = [SHOWN + TEN + done, 'type "10\\n"\n' + done, "press down\n" + TEN + done, done, done]
+    rig = rig_with(monkeypatch, turns, Eyes(NO, NO, YES))
+    sheet = Sheet(rig)
+    run(rig)
+    assert sheet.cells == {1: [TEN[:-1]], 2: [TEN[:-1]]}
+
+
 def test_a_text_that_fills_several_cells_is_never_typed_twice(monkeypatch):
     many = 'type "10\\n20\\n"\n'
     turns = [SHOWN + many + 'done "in"\n', "press down\n" + many + 'done "in"\n', 'done "in"\n']

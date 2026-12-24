@@ -116,6 +116,13 @@ jobs:
         run: |
           cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-protocol
           cargo test --locked --manifest-path clients/Cargo.toml -p freefall-windows --lib -- --test-threads=1
+      - name: Tests of the brain the app starts
+        shell: bash
+        run: |
+          python -m pip install --quiet pytest==9.2.0
+          python -m pytest -q -p no:cacheprovider tests/test_live_proof.py tests/test_live_mute.py \
+            tests/test_proof_of_result.py tests/test_spend.py tests/test_shareable_log.py \
+            tests/test_measure_log.py tests/test_ci_each_test.py
   msi:
     needs: e2e  # on the same commit: failed or skipped, there is no MSI
     # One MSI per round: a push builds only when its last commit says [build].

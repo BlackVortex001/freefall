@@ -513,7 +513,7 @@ impl Input for WinInput {
                     {
                         break;
                     }
-                    if !item.CurrentName().ok()?.is_empty() && is_paste(&item.CurrentName().ok()?.to_string()) {
+                    if is_paste(&item.CurrentName().ok()?.to_string()) {
                         break;
                     }
                     let Ok(parent) = walker.GetParentElement(&item) else {

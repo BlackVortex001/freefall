@@ -1000,6 +1000,7 @@ impl<T: Transport> Client<T> {
         }
         let keys: &[String] = match line {
             Line::Press { keys } => keys,
+            Line::Hold { key } => std::slice::from_ref(key),
             _ => &[],
         };
         let has = |names: &[&str]| keys.iter().any(|k| names.contains(&k.as_str()));
@@ -1026,14 +1027,19 @@ impl<T: Transport> Client<T> {
             return Ok(None);
         }
         let at = click.then(|| at.unwrap_or_else(|| self.b.input.pointer()));
-        let behind = self.behind.take();
-        match self.b.input.command(at, behind.is_some()) {
-            Command::Other => Ok(None),
-            Command::Unknown => Err(format!(
-                "bad_command: cannot tell whether this menu command pastes; {BY_HAND}"
-            )),
-            Command::Paste => self.may_paste(c, at, behind, target),
-        }
+        // Refused, the menu is still open: the next try is looked at the same.
+        let behind = self.behind.clone();
+        let done = match self.b.input.command(at, behind.is_some()) {
+            Command::Other => None,
+            Command::Unknown => {
+                return Err(format!(
+                    "bad_command: cannot tell whether this menu command pastes; {BY_HAND}"
+                ));
+            }
+            Command::Paste => self.may_paste(c, at, behind, target)?,
+        };
+        self.behind = None;
+        Ok(done)
     }
 
     /// Whether Paste, about to run, may: `behind` is the field its menu was
@@ -1500,11 +1506,12 @@ impl<T: Transport> Client<T> {
             };
             return Ok(json!({ "via": "dry-run", "planned": [format!("ax {verb} #{n}")], "element": read_back }));
         }
-        let behind = self.behind.take();
+        let behind = self.behind.clone();
         if action == AxAction::Press {
             let names = [&current.title, &current.label];
             if names.iter().any(|n| n.as_deref().is_some_and(backend::is_paste)) {
                 if let Some(done) = self.may_paste(c, None, behind, Some(target))? {
+                    self.behind = None;
                     return Ok(done);
                 }
             } else if behind.is_some() && names.iter().all(|n| n.is_none()) {
@@ -1513,6 +1520,7 @@ impl<T: Transport> Client<T> {
                 ));
             }
         }
+        self.behind = None;
         let via = self.b.ax.act(target, &current, &action)?;
         Ok(json!({ "via": via, "element": read_back }))
     }

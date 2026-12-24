@@ -11,7 +11,7 @@ import sys
 
 
 def run(command: list[str]) -> tuple[bool, str]:
-    def cargo(*args):
+    def cargo(*args: str):
         p = subprocess.run(
             [*command, "--", *args],
             stdout=subprocess.PIPE,

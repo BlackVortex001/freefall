@@ -13,6 +13,7 @@ from uuid import uuid4
 
 import httpx
 
+from .. import spend
 from ..config import http_verify
 
 from .structured import answers, levels, validate
@@ -98,6 +99,7 @@ class JevDecider:
                 headers=headers,
             )
             response.raise_for_status()
+            spend.unknown("verification", self.name)
             return systemone_answers(questions, response.json(), self.name, start)
 
 

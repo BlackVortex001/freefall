@@ -119,6 +119,12 @@ def test_a_failure_is_paid_by_the_successes_seen():
     assert "(1 unknown)" in shown and "failures included: unavailable: some costs" in shown
 
 
+def test_a_live_session_cut_before_its_cost_is_unknown():
+    on, cost = "app: Live is on", COSTS[-1][1]
+    assert None not in measure_log.measure(log((1, on), (2, cost))).costs[("live", "openai")]
+    assert measure_log.measure(log((1, on), (2, cost), (3, on))).costs[("live", "unknown")] == [None]
+
+
 def test_median_p95_and_count_of_a_known_series():
     found = measure_log.measure(log(*((i, f"app: shown in {i} ms") for i in range(1, 21))))
     row = next(r for r in measure_log.table(found).splitlines() if r.startswith("input to display"))

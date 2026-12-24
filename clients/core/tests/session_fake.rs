@@ -1101,11 +1101,16 @@ fn a_menu_pastes_only_into_a_field_that_was_looked_at() {
     // Nobody can tell the field, or the command.
     assert_eq!(last(true, &lost, one, &[Paste], &menu), refused(0));
     assert_eq!(last(true, &no, one, &[Unknown], &menu), refused(0));
+    // Refused, the menu is still open: the same click again is refused too.
+    let again = ["click 10 20 right", "click 30 40", "click 30 40"];
+    assert_eq!(last(true, &no, one, &[Unknown, Unknown], &again), refused(0));
+    assert_eq!(last(false, &yes, &same, &[Paste, Paste], &again), refused(2));
     // Other commands of a menu run as before, and end it.
     assert_eq!(last(true, &yes, &[], &[Other], &menu), (true, "left".into(), 0));
     // By the keyboard: the focused item, its letter, clipboard history.
     let keys = |key| ["click 10 20 right", key];
     assert_eq!(last(false, &yes, &same, &[Paste], &keys("press return")), refused(1));
+    assert_eq!(last(false, &yes, &same, &[Paste], &keys("hold return")), refused(1));
     assert_eq!(last(true, &no, &[], &[], &keys("press p")), refused(0));
     assert_eq!(last(true, &no, &[], &[], &keys(r#"type "p""#)), refused(0));
     assert_eq!(

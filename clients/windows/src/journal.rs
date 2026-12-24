@@ -196,6 +196,7 @@ const WORDS: &[&str] = &[
     "done",
     "stopped",
     "stop",
+    "active",
     "running",
     "queued",
     "paused",
@@ -526,6 +527,7 @@ mod tests {
         ("step", "c_12 done", "c_12 done"),
         ("step", "c_12 bad_command: MARKER", "c_12 bad_command (6 characters)"),
         ("task", "stopped #3: MARKER", "stopped #3: (6 characters)"),
+        ("task", "active #3: MARKER", "active #3: (6 characters)"),
         ("task", "done: MARKER", "done: (6 characters)"),
         (
             "app",

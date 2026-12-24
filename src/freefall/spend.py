@@ -34,6 +34,11 @@ def call(kind: str, provider, before) -> None:
     _say(kind, provider.name, f"{tin} in, {tout} out", usd)
 
 
+def unknown(kind: str, spec: str) -> None:
+    """A paid call whose service does not say its price here."""
+    _say(kind, spec, "tokens unknown", None)
+
+
 def speech(spec: str, seconds: float) -> None:
     """`seconds` of sound sent to be transcribed."""
     from .live.base import STT_PER_MIN

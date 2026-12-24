@@ -395,6 +395,11 @@ class CommandSink(Protocol):
     def release_all(self) -> list[OSEvent]: ...
 
 
+def same_text(cmd: Command) -> str:
+    """What it types, whether or not Return or Tab then leaves the cell."""
+    return cmd.args["text"].rstrip("\t\n")
+
+
 class Brain:
     # A mutating line, or a line a `point` returns, that is denied, declined
     # or fails stops the run (public #296): the lines after it were planned
@@ -1560,8 +1565,10 @@ class Brain:
             self._last_dispatch_t = timing.dispatched_t
             self._last_dispatch_client_t = res.posted_client_t
             if cmd.verb in ("type", "el_type"):
-                # Also a failed one: part of it may be there.
-                self._typed.setdefault(cmd.args["text"], set()).add(res.cell)
+                # Also a failed one: part of it may be there. Not one the client
+                # refused before its first key, because of its cell.
+                if "this text was already typed" not in (res.error or ""):
+                    self._typed.setdefault(same_text(cmd), set()).add(res.cell)
             self._replaces = cmd.verb == "press" and set(cmd.args["keys"]) in SELECTS
             if res.error is None:
                 self.last_sent = cmd.verb
@@ -2401,16 +2408,16 @@ class Brain:
             self.cfg.app_client
             and (self._done_refused > 0 or self._asked_results)
             and cmd.verb in ("type", "el_type")
-            and cmd.args["text"] in self._typed
+            and same_text(cmd) in self._typed
             # In a spreadsheet a selection is not the text of the cell.
-            and (not self._replaces or bool(self._typed[cmd.args["text"]] - {None}))
+            and (not self._replaces or bool(self._typed[same_text(cmd)] - {None}))
         )
 
     def cells_with(self, cmd: Command) -> list[str]:
         """The cells this text already went into. Empty when one is not known,
         or when the text moves on to other cells by itself."""
         text = cmd.args["text"]
-        cells = self._typed.get(text, set())
+        cells = self._typed.get(same_text(cmd), set())
         if cmd.verb != "type" or None in cells or re.search(r"[\t\n].", text, re.S):
             return []
         return sorted(cells)
