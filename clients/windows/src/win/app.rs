@@ -46,7 +46,10 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::Controls::RichEdit::{
     CFE_BOLD, CFM_BOLD, CFM_COLOR, CHARFORMATW, EM_EXLIMITTEXT, EM_SETCHARFORMAT, SCF_SELECTION,
 };
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, EM_LIMITTEXT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL};
+use windows::Win32::UI::Controls::{
+    BPBF_COMPATIBLEBITMAP, BeginBufferedPaint, DRAWITEMSTRUCT, EM_LIMITTEXT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL,
+    EndBufferedPaint,
+};
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetAsyncKeyState, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, UnregisterHotKey,
@@ -185,7 +188,7 @@ struct Ui {
 
 /// What the pill's paint needs, apart from `Ui`: a paint can come while a
 /// handler up the stack has that.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 struct PillParts {
     phase: Phase,
     main: RECT,
@@ -1362,7 +1365,8 @@ fn update_known(ui: &Ui) -> Option<&str> {
     (s.update_check && update::newer(&s.update_to, mine)).then_some(&s.update_to)
 }
 
-/// Once a day, unless turned off; tried again each hour until GitHub answers.
+/// Once a day too for an app that stays open; tried again each hour until
+/// GitHub answers.
 fn update_daily(ui: &mut Ui) {
     if ui.settings.update_check && ui.settings.update_day != today() {
         run_update(ui, false);
@@ -1552,6 +1556,9 @@ fn set_text(parent: HWND, id: i32, text: &str) {
 
 /// A field's content, as it is.
 fn set_field(parent: HWND, id: i32, text: &str) {
+    if get_text(parent, id) == text {
+        return; // set again, it would only blink
+    }
     // SAFETY: a child of our own window.
     unsafe {
         let _ = SetWindowTextW(item(parent, id), &wide(text));
@@ -1757,7 +1764,7 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     let keys = list([194, 404, 180, 200], ID_TALK_KEYS);
     page.push(keys);
     page.push(button(
-        "Look for updates once a day (asks GitHub)",
+        "Look for updates at each start (asks GitHub)",
         BS_AUTOCHECKBOX,
         [26, 432, 348, 22],
         ID_UPDATE_CHECK,
@@ -2501,7 +2508,11 @@ fn show_pill(ui: &mut Ui) -> bool {
         }
         ReleaseDC(Some(h), dc);
         // Even steps, so a countdown digit does not move the pill.
-        let text_w = (mr.right + px(16)) / px(16) * px(16);
+        let mut text_w = (mr.right + px(16)) / px(16) * px(16);
+        if ui.pill.live().is_some() {
+            // One width all along: its words change several times a second.
+            text_w = text_w.max(px(640).min(area_w) - left - side);
+        }
         let (w, height) = (left + text_w + side, (mr.bottom + px(24)).max(px(52)));
         let middle = |inner: i32| (height - inner) / 2;
         let parts = PillParts {
@@ -2553,7 +2564,12 @@ fn show_pill(ui: &mut Ui) -> bool {
         } else {
             let _ = ShowWindow(field, SW_HIDE);
         }
-        PILL.with(|p| *p.borrow_mut() = (parts, main, hint));
+        let changed = PILL.with(|p| {
+            let new = (parts, main, hint);
+            let changed = *p.borrow() != new;
+            *p.borrow_mut() = new;
+            changed
+        });
 
         let mut x = w - px(8);
         for id in [
@@ -2592,7 +2608,11 @@ fn show_pill(ui: &mut Ui) -> bool {
         let _ = GetWindowRect(h, &mut old);
         if (old.right - old.left, old.bottom - old.top) != (w, height) {
             let round = px(52);
-            SetWindowRgn(h, Some(CreateRoundRectRgn(0, 0, w + 1, height + 1, round, round)), true);
+            SetWindowRgn(
+                h,
+                Some(CreateRoundRectRgn(0, 0, w + 1, height + 1, round, round)),
+                false,
+            );
         }
         let _ = SetWindowPos(
             h,
@@ -2603,7 +2623,9 @@ fn show_pill(ui: &mut Ui) -> bool {
             height,
             SWP_NOACTIVATE | SWP_SHOWWINDOW,
         );
-        let _ = InvalidateRect(Some(h), None, true);
+        if changed {
+            let _ = InvalidateRect(Some(h), None, false);
+        }
 
         if matches!(phase, Phase::Listening { .. } | Phase::Working | Phase::Live) && animated() {
             SetTimer(Some(ui.main), TIMER_PILL, 120, None);
@@ -2637,7 +2659,7 @@ fn pill_tick(ui: &mut Ui) {
             bottom: 4096,
             ..Default::default()
         };
-        let _ = InvalidateRect(Some(ui.pill_window), Some(&mark), true);
+        let _ = InvalidateRect(Some(ui.pill_window), Some(&mark), false);
     }
 }
 
@@ -2716,7 +2738,13 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             // SAFETY: painting our own window between BeginPaint and EndPaint.
             unsafe {
                 let mut ps = PAINTSTRUCT::default();
-                let dc = BeginPaint(h, &mut ps);
+                let screen = BeginPaint(h, &mut ps);
+                // Drawn aside and shown at once: else it blinks at each word.
+                let mut dc = HDC::default();
+                let aside = BeginBufferedPaint(screen, &ps.rcPaint, BPBF_COMPATIBLEBITMAP, None, &mut dc);
+                if aside == 0 {
+                    dc = screen;
+                }
                 let mut r = RECT::default();
                 let _ = GetClientRect(h, &mut r);
                 look::fill(dc, &ps.rcPaint, look::DARK);
@@ -2735,6 +2763,9 @@ extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                     &mut hr,
                     DT_SINGLELINE | DT_VCENTER,
                 );
+                if aside != 0 {
+                    let _ = EndBufferedPaint(aside, true);
+                }
                 let _ = EndPaint(h, &ps);
             }
             LRESULT(0)
@@ -3793,7 +3824,9 @@ fn run_inner() -> Result<(), String> {
         let idle = format!("Idle. Screen goes to {audience} only while a task runs.");
         set_text(ui.main, ID_STATUS, &idle);
         show_page(ui, false);
-        update_daily(ui);
+        if ui.settings.update_check {
+            run_update(ui, false); // at each start: one may have come out since
+        }
         // SAFETY: a timer on our own window, each hour.
         unsafe { SetTimer(Some(ui.main), TIMER_UPDATE, 3_600_000, None) };
     });

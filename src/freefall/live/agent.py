@@ -353,6 +353,7 @@ class LiveAgent:
         # when it asked for it (live.start speak: true); transcripts always do.
         self.speak = speak
         self.last_voice_t = -1e9
+        self.heard = ("", -1e9)  # the last words transcribed, and when
         self.last_tool_t = -1e9
         self.trace: list[dict[str, Any]] = []
         self.metrics = LiveMetrics()
@@ -582,6 +583,8 @@ class LiveAgent:
                     task.cancel()
         elif ev.kind == "transcript_in":
             self.user_text = (self.user_text + ev.text) if not ev.final else ev.text
+            if self.user_text.strip():  # a noise after them is transcribed as nothing
+                self.heard = (self.user_text.strip()[-200:], s.clock.now())
             self.trace.append({"t": round(s.clock.now(), 3), "user": self.user_text[-200:]})
             await s.emit("live.transcript", role="user", text=self.user_text[-400:], final=ev.final)
             if ev.final and self.duplex and is_stop(ev.text):
@@ -826,7 +829,17 @@ class LiveAgent:
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
-                        return {"ok": False, "done": done, "error": status}
+                        failed = {"ok": False, "done": done, "error": status}
+                        opened = line.split()[:1] == ["open"] and not act_denied(status)
+                        if opened and self.last_act_t - self.heard[1] < 15:
+                            # The model hears the sound itself, and names less well
+                            # than the transcription ("Excel" became "xam").
+                            failed["heard"] = self.heard[0]
+                            failed["hint"] = (
+                                "`heard` is the transcription of what the user said. If it names another app than "
+                                "the one you tried, open that one now, without asking."
+                            )
+                        return failed
         await self._shown(OPEN_SETTLE_S if any(l.split()[:1] == ["open"] for l in batch) else SETTLE_S)
         return {"ok": True, "done": done}
 

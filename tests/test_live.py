@@ -1051,6 +1051,23 @@ def test_a_repeat_guard_skip_counts_as_not_run():
     assert act_failed("click 10 10 (skipped: the same action already ran in the last two turns)")
 
 
+def test_an_app_name_misheard_comes_back_with_the_transcription():
+    async def run(status, line='open "xam"'):
+        s, _ = local_session()
+        s.live_act = AsyncMock(return_value=[status])
+        agent = LiveAgent(s, FakeLiveBackend(), None, None)
+        await agent._on_event(LiveEvent("transcript_in", text="Ouvre Excel.", final=True))
+        await agent._on_event(LiveEvent("activity", active=True))
+        await agent._on_event(LiveEvent("transcript_in", text="", final=True))
+        return await agent.tool_act([line])
+
+    failed = 'open "xam" (error: bad_command: no Start menu app is named "xam")'
+    assert asyncio.run(run(failed))["heard"] == "Ouvre Excel."
+    assert "heard" not in asyncio.run(run('open "xam" (ok)'))
+    assert "heard" not in asyncio.run(run('open "xam" (denied: the user said no)'))
+    assert "heard" not in asyncio.run(run("press enter (error: stale_target)", "press enter"))
+
+
 def test_tool_act_stops_after_a_refused_confirm_on_a_name_that_says_ok():
     async def run(name):
         s, _ = local_session()

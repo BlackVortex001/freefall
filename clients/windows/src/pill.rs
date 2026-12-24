@@ -45,6 +45,8 @@ pub struct Pill {
     /// Live voice, from the click that starts it: the last words, dollars,
     /// and whether the microphone is off for now.
     live: Option<(String, f64, bool)>,
+    /// The question came from a step of Live itself, not from a task.
+    asked_live: bool,
     /// Windows is still opening the microphone: words said now are lost.
     opening: bool,
 }
@@ -139,12 +141,15 @@ impl Pill {
     }
 
     pub fn ask(&mut self) {
+        if self.phase != Phase::Confirm {
+            self.asked_live = self.phase == Phase::Live;
+        }
         self.phase = Phase::Confirm;
     }
 
     pub fn answered(&mut self) {
         if self.phase == Phase::Confirm {
-            self.phase = Phase::Working;
+            self.phase = if self.asked_live { self.rest() } else { Phase::Working };
         }
     }
 
@@ -192,7 +197,14 @@ impl Pill {
         }
         match m {
             ToUi::Status(s) => {
-                if matches!(s.as_str(), "Thinking" | "Working") && self.phase != Phase::Confirm && self.held.is_none() {
+                // A step of Live takes a tenth of a second: shown, it would only
+                // blink. What Live hands to the planner starts with "Thinking".
+                let step = s == "Working" && self.phase == Phase::Live;
+                if matches!(s.as_str(), "Thinking" | "Working")
+                    && !step
+                    && self.phase != Phase::Confirm
+                    && self.held.is_none()
+                {
                     self.phase = Phase::Working;
                 }
                 self.step = s.clone();
@@ -327,6 +339,23 @@ mod tests {
     }
 
     #[test]
+    fn a_step_of_live_does_not_blink() {
+        let mut p = Pill::default();
+        p.set_live(true);
+        p.on(&ToUi::Status("Working".into()));
+        assert_eq!(p.phase, Phase::Live);
+        p.ask();
+        p.answered();
+        assert_eq!(p.phase, Phase::Live, "nor after its question");
+        p.on(&ToUi::Status("Thinking".into()));
+        p.on(&ToUi::Status("Working".into()));
+        assert_eq!(p.phase, Phase::Working, "a task shows");
+        p.ask();
+        p.answered();
+        assert_eq!(p.phase, Phase::Working);
+    }
+
+    #[test]
     fn a_stop_shows_why_even_after_a_reply_or_the_end() {
         let mut p = Pill::default();
         p.work("x", "");
@@ -380,7 +409,7 @@ mod tests {
         assert_eq!(p.phase, Phase::Live);
         p.on(&ToUi::Live(Live::Cost(0.123, None)));
         assert_eq!(p.text().1, "mic on · $0.12");
-        p.on(&ToUi::Status("Working".into()));
+        p.on(&ToUi::Status("Thinking".into()));
         assert_eq!(p.phase, Phase::Working);
         assert!(p.text().1.contains("mic on"), "never hidden that it listens");
         p.mute(true);

@@ -305,8 +305,8 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Keys to hold to talk", "Touches pour parler"),
     (
-        "Look for updates once a day (asks GitHub)",
-        "Chercher les mises à jour chaque jour (GitHub)",
+        "Look for updates at each start (asks GitHub)",
+        "Chercher les mises à jour au démarrage (GitHub)",
     ),
     (
         "Freefall {} is available: press Update to install it.",

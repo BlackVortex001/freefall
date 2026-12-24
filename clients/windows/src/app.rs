@@ -253,7 +253,7 @@ pub struct Settings {
     pub live_used: u64,
     /// The talk keys (a name in TALK_KEYS).
     pub talk_keys: String,
-    /// Ask GitHub once a day for a newer version; the day it last answered,
+    /// Ask GitHub at each start and once a day for a newer version; the day it last answered,
     /// and the newer version it named (empty: none).
     pub update_check: bool,
     pub update_day: String,
