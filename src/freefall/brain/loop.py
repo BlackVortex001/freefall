@@ -443,6 +443,7 @@ class Brain:
         self._expected: list[str] = []  # results the model said would show, before acting
         self._beyond: list[str] = []  # those over MAX_EXPECTED: never checked, so never done
         self._asked_results = False
+        self._asked_on = False  # told once that a message alone ends nothing
         self._judged: dict[str, float] = {}  # those results at the last look
         self._unproven = ""  # why the last done check gave no verdict
         self._done_refused = 0
@@ -2706,6 +2707,20 @@ class Brain:
                 # The model needs the user (the prompt says: use say). Another
                 # turn would only ask again on the same screen; the user
                 # answers with a new request.
+                if self.cfg.proof and self._last_dispatch_t is not None and not self.said[-1].rstrip().endswith("?"):
+                    # It acted, then only told something: that proves no result.
+                    if not self._asked_on and turn < self.cfg.max_turns:
+                        self._asked_on = True
+                        self._log("done_check", ok=False, reason="a message alone")
+                        self.feedback.append(
+                            "You only wrote a message, which finishes nothing. Look at the screen: go on with what "
+                            "is missing, another way if the last one did not work, or write done when every result "
+                            "shows. Only if you cannot go on without the user, ask them one question with say."
+                        )
+                        continue
+                    result.status, result.summary = "unverified", self.said[-1]
+                    result.error = "the model stopped on a message, without a done"
+                    break
                 result.status, result.summary = "asked", self.said[-1]
                 self._log("asked", turn=turn, said=self.said[-1])
                 break

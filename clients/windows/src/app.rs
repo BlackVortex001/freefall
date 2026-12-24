@@ -627,6 +627,7 @@ fn how_it_ended(t: &freefall_client_core::protocol::TaskUpdated) -> String {
     let said = [
         "Not verified: ",
         "Partly done: ",
+        "Waiting for you: ",
         "Stopped. ",
         "Stopped before any action",
     ];
@@ -837,9 +838,16 @@ pub fn tone(line: &str) -> Tone {
         Tone::Ask
     } else if line.starts_with("Done: ") {
         Tone::Good
-    } else if ["Error: ", "Stopped", "Blocked: ", "Not verified: ", "Partly done: "]
-        .iter()
-        .any(|s| line.starts_with(s))
+    } else if [
+        "Error: ",
+        "Stopped",
+        "Blocked: ",
+        "Not verified: ",
+        "Partly done: ",
+        "Waiting for you: ",
+    ]
+    .iter()
+    .any(|s| line.starts_with(s))
     {
         Tone::Bad
     } else {
@@ -1099,6 +1107,7 @@ mod tests {
             ("", "Stopped: Search"),
             ("Not verified: the digits are in", "Not verified: the digits are in"),
             ("Partly done: a. Not on screen: b.", "Partly done: a. Not on screen: b."),
+            ("Waiting for you: which one?", "Waiting for you: which one?"),
             (
                 "Stopped. Last step sent: typed text",
                 "Stopped. Last step sent: typed text",

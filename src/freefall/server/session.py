@@ -1435,9 +1435,14 @@ class Session:
             # "asked": the model put a question to the user (spoken as a say
             # line); the user answers with a new request. Not a failure.
             if result.status in ("done", "asked"):
-                self.tasks.note(result.summary or result.status, t.id)
+                note = result.summary or result.status
                 if result.status == "asked":
                     self.asked.add(t.id)
+                    if self.platform == "windows" and not self.local and note.rstrip().endswith("?"):
+                        # That app shows "done" as a success: a question is none.
+                        self.stopped.add(t.id)
+                        note = f"Waiting for you: {note}"
+                self.tasks.note(note, t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)
             else:

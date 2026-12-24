@@ -80,6 +80,26 @@ def test_a_done_that_names_no_result_is_asked_for_them_then_refused(monkeypatch)
     assert end["notes"][-1] == "Not verified: the sum is there"
 
 
+def test_a_message_after_an_act_is_no_success(monkeypatch):
+    """Seen with 0.3.66: YouTube showed its results, no song played, "Done"."""
+    act, told = SHOWN + "click 12 20\n", 'say "Chrome is not showing"\n'
+    rig = rig_with(monkeypatch, [act, told, 'click 30 40\ndone "it plays"\n'], Eyes(YES))
+    assert run(rig)["state"] == "done" and len(rig.prompts) == 3
+    rig = rig_with(monkeypatch, [act, told, told], Eyes(YES))
+    end = run(rig)
+    assert (end["state"], end["notes"][-1]) == ("stopped", "Not verified: Chrome is not showing")
+
+
+def test_a_question_waits_for_the_person_and_is_no_success(monkeypatch):
+    rig = rig_with(monkeypatch, [SHOWN + "click 12 20\n", 'say "Which song?"\n'], Eyes(YES))
+    end = run(rig)
+    assert (end["state"], end["notes"][-1]) == ("stopped", "Waiting for you: Which song?")
+    assert not rig.errors and len(rig.prompts) == 2
+    # An answer alone, with nothing done, still ends the task.
+    rig = rig_with(monkeypatch, ['say "It is ten."\n'], Eyes(YES))
+    assert run(rig)["state"] == "done"
+
+
 def test_a_result_too_many_is_never_taken_for_seen(monkeypatch):
     many = "".join(f'note "expect: cell {n}"\n' for n in range(6))
     rig = rig_with(monkeypatch, [many + 'click 12 20\ndone "all in"\n'], Eyes(YES))
