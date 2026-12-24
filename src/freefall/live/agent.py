@@ -20,7 +20,7 @@ import json
 import re
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from io import BytesIO
 from typing import Any
 
@@ -34,6 +34,7 @@ from ..decide.base import Question
 from ..server import saved
 from ..types import Frame, ToolSpec
 from .base import PER_MINUTE, STT_PER_MIN, LiveBackend, LiveEvent, Usage
+from .proof import NOT_CHECKED, Announcer
 from .resolve import Found, Resolver
 
 CHECK_LINE = "- check(question): yes/no question about the current screen, answered by a fast verifier. Use it to confirm an outcome instead of guessing.\n"
@@ -61,12 +62,19 @@ If a tool fails, fix it or tell the user in a few words. If the user corrects yo
 
 
 def live_prompt(
-    *, language: str = "", opens: bool = False, dry_run: bool = False, checks: bool = True, saved_tasks: bool = False
+    *,
+    language: str = "",
+    opens: bool = False,
+    dry_run: bool = False,
+    checks: bool = True,
+    saved_tasks: bool = False,
+    proof: bool = False,
 ) -> str:
     """LIVE_PROMPT plus what depends on the session: the language the user
     speaks ("" when not chosen), whether the client runs `open`, Dry-run,
     whether a verifier that sees the screen answers `check`, and whether the
-    user has saved tasks (their names stay on this computer)."""
+    user has saved tasks (their names stay on this computer), and whether
+    replies wait for a look at the screen (proof.py)."""
     reply = f"The user speaks {language}. Always answer in {language}" if language else "Answer in the user's language"
     parts = [
         LIVE_PROMPT if checks else LIVE_PROMPT.replace(CHECK_LINE, ""),
@@ -110,6 +118,12 @@ def live_prompt(
         parts.append(
             "The user has saved tasks, each with a name you do not know. Asked to run or launch one "
             '("lance ma musique"), first call task with op "delegate" and exactly the words the user said.'
+        )
+    if proof:
+        parts.append(
+            "In every act, write in expect each result of the user's request that its lines bring about, as the screen "
+            "will show it. Freefall checks them after your last act: your reply is heard only once all of them show, "
+            "so announce nothing before, not with say either. If something did not work, say only that."
         )
     if dry_run:
         parts.append(
@@ -209,6 +223,24 @@ TOOLS = [
         },
     ),
 ]
+
+# The Windows app looks at the screen for each of these before it says "done".
+EXPECTING = replace(
+    TOOLS[0],
+    parameters={
+        "type": "object",
+        "properties": {
+            **TOOLS[0].parameters["properties"],
+            "expect": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "What the screen will show once these lines worked, one visible result per item "
+                '("A4 shows 60, the sum of A1 to A3"), at most 5 for the whole request.',
+            },
+        },
+        "required": ["lines", "expect"],
+    },
+)
 
 _VERB = re.compile(r"^\s*(?:[-*•>]+\s*|\d+[.)]\s+|`+)?([A-Za-z_]+)\b")
 REF = re.compile(r'(?:(?<=^)|(?<=[\s(,]))@(?:"([^"]+)"|\'([^\']+)\'|(t\d+)\b)')
@@ -357,6 +389,9 @@ def why_failed(result: dict) -> str:
 
 
 class LiveAgent:
+    # The Windows app announces nothing before it is checked.
+    proof: Announcer | None = None
+
     def __init__(
         self,
         session,
@@ -371,6 +406,7 @@ class LiveAgent:
         burst_s: float = 2.0,
         speak: bool = False,
         prompt: str = LIVE_PROMPT,
+        verifier=None,
     ):
         self.s = session
         self.prompt = prompt
@@ -437,10 +473,18 @@ class LiveAgent:
         self.ended: set[int] = set()  # open or past utterances whose sound is over
         self.lost = 0  # the last one whose words never came
         self.waits: set[asyncio.Task] = set()
+        self.settle_s = SETTLE_S
+        if getattr(session, "platform", None) == "windows":
+            # `verifier` looks at the screen when the decider cannot.
+            sees = decider is not None and can_check(decider)
+            self.proof = Announcer(self, decider if sees else verifier)
 
     # ---------------------------------------------------------------- lifecycle
     async def start(self) -> None:
-        await self.backend.connect(self.prompt, [t for t in TOOLS if t.name != "check" or can_check(self.decider)])
+        tools = [t for t in TOOLS if t.name != "check" or can_check(self.decider)]
+        if self.proof:
+            tools = [EXPECTING if t.name == "act" else t for t in tools]
+        await self.backend.connect(self.prompt, tools)
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),
@@ -471,6 +515,8 @@ class LiveAgent:
         until they have let go of the session. The calling task is left
         alone: `task stop` is itself a tool and has to finish Session.stop
         and send its reply."""
+        if self.proof:
+            self.proof.stop()
         caller = asyncio.current_task()
         cancelled = [t for t in list(self.tasks) if t is not caller and not t.done()]
         for t in cancelled:
@@ -635,6 +681,8 @@ class LiveAgent:
         if self.closed:
             return  # late news of a session that ended: nothing acts on it
         if ev.kind == "tool_call":
+            if self.proof:
+                self.proof.called()
             if ev.call_id and (ev.call_id in self._tool_tasks or ev.call_id in self._answered):
                 # The same call again (a reconnect that resends it): never a
                 # second click. A running call answers when it finishes.
@@ -683,13 +731,15 @@ class LiveAgent:
             self.cut = False  # a new reply: some models never end the cut one
             if self.heard_stop:
                 return
+            if self.proof:
+                return self.proof.part(ev)
             self.agent_text += ev.text
             await s.emit("live.transcript", role="agent", text=self.agent_text[-400:], final=False)
         elif ev.kind == "audio_out":
             if self.speak and not self.heard_stop:
-                now = s.clock.now()
-                self.playing_until = max(now, self.playing_until) + len(ev.audio) / 2 / OUT_RATE
-                await s.emit_media(3, ev.audio)
+                if self.proof:
+                    return self.proof.part(ev)
+                await self.play(ev.audio)
         elif ev.kind == "activity":
             self.metrics.speech_events.append((s.clock.now(), ev.active))
             self.trace.append({"t": round(s.clock.now(), 3), "vad": "start" if ev.active else "end"})
@@ -713,6 +763,8 @@ class LiveAgent:
             self.playing_until = NOT_PLAYING
             self.metrics.interrupts += 1
             self.cut = True
+            if self.proof:
+                self.proof.drop()
             self._say("the reply was cut: speech came during it")
             await s.emit("live.activity", who="agent", active=False, interrupted=True)
         elif ev.kind == "turn_complete":
@@ -723,6 +775,8 @@ class LiveAgent:
             if not self.cut:  # else the answer to what they say is still to come
                 self.replied = self.turn
             self.cut = False
+            if self.proof:
+                self.proof.ended()
             await self._ask_change()
         elif ev.kind == "usage" and ev.usage:
             self.metrics.usage.add(ev.usage)
@@ -730,6 +784,10 @@ class LiveAgent:
         elif ev.kind == "error":
             self.metrics.errors.append(ev.text[:200])
             await s.emit("live.usage", cost_usd=self.cost(), error=ev.text[:200])
+
+    async def play(self, pcm: bytes) -> None:
+        self.playing_until = max(self.s.clock.now(), self.playing_until) + len(pcm) / 2 / OUT_RATE
+        await self.s.emit_media(3, pcm)
 
     # ------------------------------------------------- the user speaks meanwhile
     async def _speech_starts(self, uid: str) -> None:
@@ -786,6 +844,8 @@ class LiveAgent:
             return
         if turn is not None:
             self.open.pop(turn)
+        if self.proof and said and not is_stop(said):
+            self.proof.heard(turn or self.turn, said)
         if is_stop(said):
             await self._spoken_stop()
         elif self.duplex:
@@ -1002,7 +1062,19 @@ class LiveAgent:
         ]
         return "; ".join(names)
 
-    async def tool_act(self, lines: list[str] | str = ()) -> dict:
+    async def tool_act(self, lines: list[str] | str = (), expect: list[str] | str = ()) -> dict:
+        if self.proof is None:
+            return await self._act(lines)
+        call = CALL.get()
+        self.proof.acting(call.turn if call else self.turn, expect)
+        result: dict = {"ok": False}
+        try:
+            result = await self._act(lines)
+        finally:
+            self.proof.acted(result)
+        return result
+
+    async def _act(self, lines: list[str] | str) -> dict:
         if isinstance(lines, str):
             lines = [l for l in lines.splitlines() if l.strip()]
         if not lines:
@@ -1056,7 +1128,8 @@ class LiveAgent:
                         return failed
         # An app that opens, or asks whether to save before it closes, takes longer to show it.
         slow = any(l.split()[:1] == ["open"] or "alt+f4" in l.lower() for l in batch)
-        await self._shown(OPEN_SETTLE_S if slow else SETTLE_S)
+        self.settle_s = OPEN_SETTLE_S if slow else SETTLE_S
+        await self._shown(self.settle_s)
         return {"ok": True, "done": done}
 
     async def _shown(self, settle: float) -> None:
@@ -1092,6 +1165,8 @@ class LiveAgent:
             if not isinstance(p, Command) or p.verb not in draw.ALL_DRAW_VERBS:
                 reason = p.reason if isinstance(p, Rejected) else "not a draw line"
                 return {"ok": False, "error": f"{line!r}: {reason}"}
+            if self.proof and (words := str(p.args.get("text") or "")) and not self.proof.may_say(words):
+                return {"ok": False, "error": NOT_CHECKED}
             ready.append(p.raw)
         denials = self.denials
         async with self.act_lock:
@@ -1123,6 +1198,8 @@ class LiveAgent:
         return {"ok": True, "answer": "yes" if p >= 0.5 else "no", "probability": round(p, 2)}
 
     async def tool_say(self, text: str = "") -> dict:
+        if self.proof and not self.proof.may_say(text):
+            return {"ok": False, "error": NOT_CHECKED}
         await self.s.emit("say", text=text[:300])
         return {"ok": True}
 
@@ -1149,6 +1226,8 @@ class LiveAgent:
                 t = await s.start(saved.find(text) or text, user=False)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
+            if self.proof:
+                self.proof.job = "running"
             watcher = asyncio.create_task(self._watch_delegate(t["task_id"]))
             self.tasks.add(watcher)
             watcher.add_done_callback(self.tasks.discard)
@@ -1173,6 +1252,8 @@ class LiveAgent:
             await asyncio.gather(job, return_exceptions=True)
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
+        if self.proof:
+            self.proof.job = "done" if d["state"] == "done" else "failed"
         await self.backend.send_text(f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500])
 
     # ----------------------------------------------------------------- report

@@ -385,6 +385,7 @@ class Session:
         # Accessibility access (client.state frames_held). Turns and Live
         # actions wait: the newest frame may be stale.
         self.frames_held: tuple[str, float] | None = None
+        self.act_client_t: float | None = None  # the client's clock when it ran the last Live line
         # A clear report can precede its JPEG. Keep the hold's generation so
         # neither that gap nor a later command can reuse a pre-hold frame.
         self._frame_hold: tuple[str, float] | None = None
@@ -1693,8 +1694,13 @@ class Session:
                     dry_run=not mac and self.mode == "dry-run",
                     checks=can_check(decider),
                     saved_tasks=bool(saved.load()),
+                    proof=self.platform == "windows" and self.mode != "dry-run",
                 )
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak, prompt=prompt)
+                verifier = None
+                if self.platform == "windows" and not self.local and not can_check(decider):
+                    with suppress(Exception):  # none: replies about an act end "not verified"
+                        verifier = get_decider(f"structured:{cfg.provider}", cfg)
+                agent = LiveAgent(self, backend, resolver, decider, speak=speak, prompt=prompt, verifier=verifier)
                 await agent.start()
                 break
             except Exception as exc:
@@ -1807,9 +1813,11 @@ class Session:
                 # The last frame may be stale: nothing acts on it.
                 return [self.held_message()]
             await self.fresh()
+            b = self.brain()
             try:
-                return await self.brain().raw(lines, named)
+                return await b.raw(lines, named)
             finally:
+                self.act_client_t = b._last_dispatch_client_t
                 await self.label("Listening")
 
     async def insert_answer(self, text):
