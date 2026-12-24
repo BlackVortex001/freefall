@@ -547,7 +547,9 @@ class Session:
         if not math.isfinite(ts) or ts < 0:
             raise ValueError("invalid timestamp")
         payload = msg[HEADER.size :]
-        if kind == 2 and self.live is not None:
+        if kind == 4 and self.live is None:
+            return  # Live's own sound, after it ended here: never a push to talk
+        if kind in (2, 4) and self.live is not None:
             if len(payload) % 2:
                 raise ValueError("invalid PCM16")
             self.live.feed_audio(payload)

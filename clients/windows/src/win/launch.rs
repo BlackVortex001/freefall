@@ -6,10 +6,12 @@
 //! Windows 11) is started by its app id. Links go to the default browser.
 //! Nothing the model wrote ever becomes a path, a program or an argument.
 
+use std::fs::{File, OpenOptions};
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use freefall_client_core::open::{self, OpenTarget};
-use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDriveTypeW};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize,
     IPersistFile, STGM_READ,
@@ -22,6 +24,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
+
+use super::update::real_path;
 
 /// One Start menu entry: a shortcut file, or a Store app's id.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,8 +65,12 @@ fn run(target: &OpenTarget) -> Result<String, String> {
             match entry {
                 Entry::Packaged(id) => shell_open(&format!("shell:AppsFolder\\{id}"), None)?,
                 Entry::Shortcut(lnk) => {
-                    let (exe, options) = plain_program(lnk).map_err(|why| format!("bad_command: \"{name}\" {why}"))?;
-                    if options {
+                    // Both files stay locked until Windows has started the program.
+                    let (exe, with_options, _locked) =
+                        plain_program(lnk).map_err(|why| format!("bad_command: \"{name}\" {why}"))?;
+                    if let Some(lnk) = with_options {
+                        // shortcut: Windows finds the program again from the shortcut's own path,
+                        // so a folder link in that path could still be turned in between.
                         // The shortcut itself, as a click in the Start menu: its
                         // own options and folder, which Freefall does not judge.
                         shell_open(&lnk.to_string_lossy(), None)?;
@@ -181,15 +189,39 @@ fn app_id(id: &str) -> bool {
     matches!(id.split_once('!'), Some((family, app)) if ok(family) && ok(app))
 }
 
+/// Open so that no one can change, replace or move the file meanwhile.
+fn lock(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0).open(path)
+}
+
+/// The program really there, locked: what `target` leads to through any link
+/// must itself be a plain program on this computer's own disk.
+fn locked_program(target: &str) -> Result<(PathBuf, File), String> {
+    shortcut_ok(target)?;
+    let file = lock(Path::new(target)).map_err(|_| "points at a program that is not there or is being changed")?;
+    let real = real_path(&file).ok_or("is not on this computer's own disk")?;
+    shortcut_ok(&real)?;
+    let root = HSTRING::from(&real[..3]);
+    // SAFETY: a plain string; asks only what kind of drive it is.
+    if unsafe { GetDriveTypeW(&root) } != DRIVE_FIXED {
+        return Err("is not on this computer's own disk".into());
+    }
+    Ok((real.into(), file))
+}
+
 /// The .exe a shortcut starts, when it is an existing local plain program,
-/// and whether the shortcut adds options. Why not, otherwise.
-fn plain_program(lnk: &Path) -> Result<(PathBuf, bool), String> {
+/// the shortcut itself when it adds options, and the locks on both files. Why not, otherwise.
+fn plain_program(lnk: &Path) -> Result<(PathBuf, Option<PathBuf>, [File; 2]), String> {
+    let unread = || "is a shortcut Freefall cannot read".to_string();
+    let link_lock = lock(lnk).map_err(|_| unread())?;
+    // The locked one, wherever a link in its path leads by now.
+    let lnk = PathBuf::from(real_path(&link_lock).ok_or_else(unread)?);
     // SAFETY: a ShellLink object of our own, loaded read-only.
     let (target, args) = unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).map_err(|e| e.to_string())?;
         link.cast::<IPersistFile>()
             .and_then(|f| f.Load(&HSTRING::from(lnk.as_os_str()), STGM_READ))
-            .map_err(|_| "is a shortcut Freefall cannot read".to_string())?;
+            .map_err(|_| unread())?;
         let mut path = [0u16; 1024];
         let mut args = [0u16; 1024];
         link.GetPath(&mut path, std::ptr::null_mut(), 0)
@@ -197,23 +229,12 @@ fn plain_program(lnk: &Path) -> Result<(PathBuf, bool), String> {
         link.GetArguments(&mut args).map_err(|e| e.to_string())?;
         // A full buffer may be a cut-off value: refuse rather than guess.
         if path.last() != Some(&0) || args[args.len() - 2] != 0 {
-            return Err("is a shortcut Freefall cannot read".into());
+            return Err(unread());
         }
         (wide_str(&path), wide_str(&args))
     };
-    shortcut_ok(&target)?;
-    let root = HSTRING::from(&target[..3]);
-    // SAFETY: a plain string; asks only what kind of drive it is.
-    if unsafe { GetDriveTypeW(&root) } != DRIVE_FIXED {
-        return Err("is not on this computer's own disk".into());
-    }
-    let exe = PathBuf::from(&target);
-    if !exe.is_file() {
-        return Err("points at a program that is not there".into());
-    }
-    // shortcut: the file is checked, then started by path; a swap in between
-    // needs write access to a program folder, which already beats Drive.
-    Ok((exe, !args.is_empty()))
+    let (exe, exe_lock) = locked_program(&target)?;
+    Ok((exe, (!args.is_empty()).then_some(lnk), [link_lock, exe_lock]))
 }
 
 fn wide_str(buf: &[u16]) -> String {
@@ -291,6 +312,56 @@ mod tests {
             "a desktop entry comes from its shortcut"
         );
         assert!(!app_id(r"{6D809377-6AF0-444B-8957-A3773F02200E}\x.exe!a"));
+    }
+
+    /// A program is started from where it really is, and cannot be swapped once checked.
+    #[test]
+    fn a_checked_program_stays_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("freefall-launch-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+        std::fs::copy(system.join("where.exe"), dir.join(r"real\tool.exe")).unwrap();
+        let link = |to: &Path, name: &str| {
+            let made = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(dir.join(name))
+                .arg(to)
+                .status();
+            assert!(made.unwrap().success());
+        };
+        link(&dir.join("real"), "linked");
+        // The temp folder's own name may be a short one (RUNNER~1), which is refused.
+        let base = real_path(&lock(&dir.join(r"real\tool.exe")).unwrap()).unwrap();
+        let base = PathBuf::from(base.strip_suffix(r"\real\tool.exe").unwrap());
+        let through = base.join(r"linked\tool.exe");
+        let (exe, held) = locked_program(through.to_str().unwrap()).unwrap();
+        assert!(exe.ends_with(r"real\tool.exe"), "{exe:?}");
+        assert!(std::fs::write(&exe, b"other").is_err(), "changed");
+        assert!(std::fs::rename(&exe, base.join("moved.exe")).is_err(), "moved");
+        assert!(
+            std::fs::rename(base.join("real"), base.join("away")).is_err(),
+            "its folder moved"
+        );
+        assert!(
+            std::process::Command::new(&exe).arg("cmd").status().unwrap().success(),
+            "it still runs"
+        );
+        drop(held);
+        std::fs::write(&exe, b"other").unwrap();
+        // A folder "real." that the usual way of writing its name takes for "real".
+        let dotted = format!(r"\\?\{}\real.", base.display());
+        std::fs::create_dir(&dotted).unwrap();
+        std::fs::write(format!(r"{dotted}\tool.exe"), b"another").unwrap();
+        let other = File::open(format!(r"{dotted}\tool.exe")).unwrap();
+        assert_eq!(real_path(&other), None);
+        drop(other);
+        std::fs::remove_dir_all(&dotted).unwrap();
+        // A plain name that leads to a program that runs others.
+        if std::os::windows::fs::symlink_file(system.join("cmd.exe"), base.join("notes.exe")).is_ok() {
+            assert!(locked_program(base.join("notes.exe").to_str().unwrap()).is_err());
+        }
+        std::fs::remove_dir(base.join("linked")).unwrap();
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// The runner's own Start menu: Edge is there, and it opens nothing.

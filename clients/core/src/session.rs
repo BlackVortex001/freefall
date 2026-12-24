@@ -6,6 +6,8 @@
 //! client without UI, Esc twice stops everything.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -20,7 +22,7 @@ use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
 use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
-use crate::transport::{Incoming, Transport};
+use crate::transport::{AudioLine, Incoming, Transport, WsTransport, audio_frame};
 
 #[derive(Debug, Clone)]
 pub struct ClientConfig {
@@ -185,7 +187,9 @@ pub struct Client<T: Transport> {
     monitor: Option<UserMonitor>,
     asker: Option<ConfirmAsker>,
     observer: Option<CommandObserver>,
-    audio_seq: u32,
+    audio_seq: Arc<AtomicU32>,
+    /// Live voice's own way in, while it is open.
+    line: Option<AudioLine>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     /// Local hints for the terminal. Drained after each pump.
@@ -195,6 +199,18 @@ pub struct Client<T: Transport> {
     pub results: Vec<CommandResult>,
     /// Local Windows diagnostics, kept separate from the session log and wire results.
     refusals: Vec<InputRefusal>,
+}
+
+impl Client<WsTransport> {
+    /// The way in for microphone sound that does not wait for this session's
+    /// thread. Only for Live voice, while it is on: `live_stop` closes it.
+    pub fn audio_line(&mut self) -> AudioLine {
+        let line = self.t.audio_line(self.started, self.audio_seq.clone());
+        if let Some(old) = self.line.replace(line.clone()) {
+            old.close();
+        }
+        line
+    }
 }
 
 impl<T: Transport> Client<T> {
@@ -223,7 +239,8 @@ impl<T: Transport> Client<T> {
             monitor: None,
             asker: None,
             observer: None,
-            audio_seq: 0,
+            audio_seq: Arc::default(),
+            line: None,
             log: Vec::new(),
             ink_hints: Vec::new(),
             said: Vec::new(),
@@ -844,12 +861,8 @@ impl<T: Transport> Client<T> {
 
     /// Push to talk: PCM16, 24 kHz, mono, sent while the talk keys are held.
     pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
-        if pcm.is_empty() || pcm.len() % 2 != 0 {
-            return Err("audio: PCM16 needs whole samples".into());
-        }
-        self.audio_seq += 1;
-        let frame = media::encode(MediaKind::AudioIn, self.now(), self.audio_seq, pcm);
-        self.t.send_binary(frame)
+        self.t
+            .send_binary(audio_frame(MediaKind::AudioIn, self.started, &self.audio_seq, pcm)?)
     }
 
     /// The talk keys were let go: the brain transcribes what it got. `pointer`
@@ -865,6 +878,9 @@ impl<T: Transport> Client<T> {
     }
 
     pub fn live_stop(&mut self) -> Result<(), String> {
+        if let Some(line) = self.line.take() {
+            line.close();
+        }
         self.send(ev::LIVE_STOP, &json!({}))
     }
 

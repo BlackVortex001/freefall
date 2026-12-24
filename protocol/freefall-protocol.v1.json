@@ -17,7 +17,8 @@
     "kinds": {
       "1": {"name": "screen_frame", "direction": "client-to-brain", "payload": "JPEG"},
       "2": {"name": "audio_in", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono"},
-      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"}
+      "3": {"name": "voice_out", "direction": "brain-to-client", "payload": "PCM16 24 kHz mono"},
+      "4": {"name": "live_audio", "direction": "client-to-brain", "payload": "PCM16 24 kHz mono, dropped while Live voice is off"}
     },
     "frame_meta_event": "media.frame.meta"
   },

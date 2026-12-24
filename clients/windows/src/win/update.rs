@@ -56,22 +56,43 @@ fn open_checked(u: &Update) -> Result<(File, String), String> {
     if data.len() as u64 != u.size || sha256(&data)? != u.sha256 {
         return Err("the downloaded file changed on this computer, so it was not installed.".into());
     }
+    let real = real_path(&file).ok_or("the download is not on a disk of this computer")?;
     let handle = HANDLE(file.as_raw_handle());
-    let mut buf = [0u16; 1024];
-    // Where the open file is, whatever links the path went through.
-    // SAFETY: a handle of ours and a valid buffer.
-    let n = unsafe { GetFinalPathNameByHandleW(handle, &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(0)) } as usize;
-    // Exact or refused: a changed name could be another file.
-    let real = String::from_utf16(buf.get(..n).unwrap_or_default()).map_err(|e| e.to_string())?;
-    // msiexec does not take the \\?\ form; a file on another computer is refused.
-    let real = real
-        .strip_prefix(r"\\?\")
-        .filter(|p| p.as_bytes().get(1) == Some(&b':'))
-        .ok_or("the download is not on a disk of this computer")?
-        .to_string();
     // SAFETY: our own handle. The installer is the last program this app starts.
     unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }.map_err(|e| e.message())?;
     Ok((file, real))
+}
+
+/// `X:\...`: where an open file is, whatever links its path went through.
+/// None on another computer, or when that name, written the usual way, leads
+/// to another file: Windows drops the last dot of a folder's name, say.
+pub fn real_path(file: &File) -> Option<String> {
+    let full = final_name(file)?;
+    // msiexec does not take the \\?\ form.
+    let real = full.strip_prefix(r"\\?\")?;
+    if real.as_bytes().get(1) != Some(&b':') {
+        return None;
+    }
+    let again = OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(real)
+        .ok()?;
+    (final_name(&again)? == full).then(|| real.to_string())
+}
+
+fn final_name(file: &File) -> Option<String> {
+    let mut buf = [0u16; 1024];
+    // SAFETY: a handle of the caller's open file and a valid buffer.
+    let n = unsafe {
+        GetFinalPathNameByHandleW(
+            HANDLE(file.as_raw_handle()),
+            &mut buf,
+            GETFINALPATHNAMEBYHANDLE_FLAGS(0),
+        )
+    } as usize;
+    // Exact or refused: a changed name could be another file.
+    String::from_utf16(buf.get(..n)?).ok()
 }
 
 fn sha256(data: &[u8]) -> Result<String, String> {

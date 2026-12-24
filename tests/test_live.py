@@ -343,6 +343,39 @@ def test_openai_sends_one_image_at_a_time():
     assert asyncio.run(run()) == (1, 2)
 
 
+def test_openai_images_get_lighter_only_while_the_line_is_slow():
+    async def run():
+        backend = OpenAIRealtimeBackend(api_key="k")
+        heard = asyncio.Queue()
+        backend._ws = Mock(recv=heard.get, send=AsyncMock())
+        out = BytesIO()
+        noise = Image.effect_noise((320, 200), 60).convert("RGB")
+        noise.save(out, "JPEG", quality=70)
+        sizes = []
+
+        async def listen():
+            async for _ in backend.events():
+                pass
+
+        task = asyncio.create_task(listen())
+        for i, took in enumerate((1.5, 0.6, 0.1, 0.1), 1):
+            backend._ws.send.reset_mock()
+            await backend.send_frame(Frame(out.getvalue(), 320, 200, 0.0, seq=i))
+            image = json.loads(backend._ws.send.await_args_list[0].args[0])["item"]["content"][0]["image_url"]
+            jpeg_sent = base64.b64decode(image.split(",")[1])
+            assert Image.open(BytesIO(jpeg_sent)).size == (320, 200)
+            sizes.append(len(jpeg_sent))
+            backend.image_until -= took
+            await heard.put(json.dumps({"type": "conversation.item.added", "item": {"id": f"img_{i:06d}"}}))
+            await asyncio.sleep(0.01)
+        task.cancel()
+        return sizes, len(out.getvalue())
+
+    sizes, full = asyncio.run(run())
+    assert sizes[0] == full and sizes[3] == full
+    assert sizes[1] < 0.8 * full and sizes[2] == sizes[1]
+
+
 def test_live_ends_when_the_model_can_no_longer_be_heard():
     async def run():
         session = Mock(live_stop=AsyncMock())
@@ -738,7 +771,10 @@ def test_draw_tool_draws_at_found_targets_and_never_acts():
         circle = await a.tool_draw(['circle @"Search button" 30'])
         click = await a.tool_draw(["click 10 10"])
         boxed = await a.tool_draw(["box 1 1 5 5 @x"])  # this local session has no overlay to draw it
+        a.s.live_act = AsyncMock(return_value=['label 9 9 "error or denied" (ok)'])
+        worded = await a.tool_draw(['label @"Search button" "error or denied"'])
         await s.live_stop()
+        assert worded["ok"], worded  # words of the text are no failure
         return circle, click, boxed, s.acted
 
     circle, click, boxed, acted = asyncio.run(run())

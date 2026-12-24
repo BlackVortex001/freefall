@@ -14,9 +14,11 @@ import base64
 import json
 import sys
 import time
+from io import BytesIO
 from typing import Any, AsyncIterator, Sequence
 from urllib.parse import urlencode
 
+from PIL import Image
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
@@ -45,6 +47,15 @@ def usage_from(u: dict[str, Any]) -> Usage:
     if not o and u.get("output_tokens"):
         out.out_text = int(u["output_tokens"])
     return out
+
+
+def lighter(jpeg: bytes) -> bytes:
+    """The same picture, about a third fewer bytes (the client sends quality
+    70). As many pixels: small text stays readable, positions stay right."""
+    out = BytesIO()
+    with Image.open(BytesIO(jpeg)) as im:
+        im.save(out, "JPEG", quality=40, optimize=True)
+    return min(out.getvalue(), jpeg, key=len)
 
 
 class OpenAIRealtimeBackend:
@@ -89,6 +100,7 @@ class OpenAIRealtimeBackend:
         # Until then (monotonic), the last image is still on its way. On a slow
         # line a second one would delay the voice behind it more and more.
         self.image_until = 0.0
+        self.slow_line = False  # the last image took long to arrive: lighter ones until the line is quick
         self.frames_sent = 0
         self.reconnects = 0
         self._last_audio = 0
@@ -163,7 +175,8 @@ class OpenAIRealtimeBackend:
         )
 
     def image_content(self, frame: Frame) -> dict:
-        return {"type": "input_image", "image_url": f"data:{frame.mime};base64,{frame.b64()}"}
+        jpeg = lighter(frame.jpeg) if self.slow_line else frame.jpeg
+        return {"type": "input_image", "image_url": f"data:{frame.mime};base64,{base64.b64encode(jpeg).decode()}"}
 
     async def send_frame(self, frame: Frame, note: str = "") -> bool:
         crop = "crop" in frame.meta
@@ -232,6 +245,8 @@ class OpenAIRealtimeBackend:
             elif kind == "conversation.item.added":
                 if (ev.get("item") or {}).get("id") == f"img_{self._seq:06d}":
                     took = time.monotonic() - (self.image_until - self.image_wait_s)
+                    if self.image_until and (took >= 1.0 or took < 0.4):
+                        self.slow_line = took >= 1.0  # in between: as it was
                     if self.image_until and took >= 1.0:
                         print(f"live: slow line: a picture took {took:.1f} s to arrive", file=sys.stderr, flush=True)
                     self.image_until = 0.0

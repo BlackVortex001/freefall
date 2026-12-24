@@ -34,3 +34,4 @@ def test_music_keys_by_platform(monkeypatch):
         monkeypatch.setattr(sys, "platform", platform)
         assert ("playpause" in live_prompt()) is known
         assert "volumeup" in live_prompt()
+        assert ("In a spreadsheet (Excel)" in live_prompt()) is (platform == "win32")

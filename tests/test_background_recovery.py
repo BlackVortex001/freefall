@@ -206,6 +206,10 @@ def test_recoverable_table_and_prompts():
     assert recoverable("background_focus: x", "drive") is None  # never in Drive: fail closed
     for mode in ("drive", "guide"):
         assert recoverable("no_target_app", mode) is None
+    # An app name the Start menu does not know: nothing ran, so another name may be tried.
+    assert recoverable('bad_command: no Start menu app is named "xam"', "drive")
+    assert recoverable('bad_command: several Start menu apps match "note": A, B; open one by its full name', "drive")
+    assert recoverable("bad_command: unknown key", "drive") is None
     for error in ("stale_target", "open_failed", "", None, "deny"):
         assert recoverable(error, "background") is None
     # The terminal runner has no open command: its prompt is unchanged.

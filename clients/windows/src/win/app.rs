@@ -6,15 +6,15 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use freefall_client_core::protocol::{BrainEvent, Mode, ev};
 use freefall_client_core::safety::ConfirmPolicy;
 use freefall_client_core::session::{Client, ClientConfig};
-use freefall_client_core::transport::WsTransport;
+use freefall_client_core::transport::{AudioLine, WsTransport};
 use windows::Win32::Foundation::{
     COLORREF, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
 };
@@ -44,7 +44,7 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Controls::RichEdit::{
-    CFE_BOLD, CFM_BOLD, CFM_COLOR, CHARFORMATW, EM_EXLIMITTEXT, EM_SETCHARFORMAT, SCF_SELECTION,
+    CFE_BOLD, CFM_BOLD, CFM_COLOR, CHARFORMATW, EM_EXLIMITTEXT, EM_SETCHARFORMAT, EM_SETZOOM, SCF_SELECTION,
 };
 use windows::Win32::UI::Controls::{
     BPBF_COMPATIBLEBITMAP, BeginBufferedPaint, DRAWITEMSTRUCT, EM_LIMITTEXT, EM_REPLACESEL, EM_SETCUEBANNER, EM_SETSEL,
@@ -109,6 +109,7 @@ const ID_UPDATE_CHECK: i32 = 138;
 const ID_TASKS: i32 = 139;
 const ID_UPDATE: i32 = 140;
 const ID_LOG: i32 = 141;
+const ID_LOOK: i32 = 142;
 /// The mode buttons, in the order of MODES.
 const ID_MODES: i32 = 120;
 const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
@@ -154,6 +155,8 @@ struct Ui {
     last_task: Option<String>,
     /// `freefall update` runs: true for a download.
     updating: Option<bool>,
+    /// What the settings' update button says while no update is known.
+    look: &'static str,
     /// Downloaded and proved, ready to install.
     update: Option<Update>,
     /// Quit to install it.
@@ -170,6 +173,7 @@ struct Ui {
     live_mic: Option<Arc<AtomicBool>>,
     /// Its last recorder: the next one waits until this one has let go.
     live_recorder: Option<std::thread::JoinHandle<()>>,
+    live_line: LiveLine,
     /// Since when Live voice runs, for the daily limit.
     live_since: Option<Instant>,
     /// The last window in front that was not Freefall's.
@@ -390,9 +394,23 @@ fn end_live(client: &mut Option<Client<WsTransport>>, keep: bool) -> Option<Stri
     failed
 }
 
+/// Live voice's way to the brain, from when it is on: the worker opens it, the
+/// microphone's thread uses it, so the voice never waits for an action.
+type LiveLine = Arc<Mutex<Option<AudioLine>>>;
+
+fn live_line(line: &LiveLine) -> std::sync::MutexGuard<'_, Option<AudioLine>> {
+    line.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Owns the session: connects on the first ask, runs tasks, sends frames
 /// while a task runs, and forwards what the window shows.
-fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut settings: Settings, pill: isize) {
+fn worker(
+    rx: Receiver<ToWorker>,
+    ui: impl Fn(ToUi) + Clone + 'static,
+    mut settings: Settings,
+    pill: isize,
+    line: LiveLine,
+) {
     if let Err(e) = win::init() {
         return ui(ToUi::Line(e));
     }
@@ -529,13 +547,7 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
         turn = Some(Instant::now());
         match &msg {
             Some(ToWorker::Audio(pcm)) => sound.sent(pcm).iter().for_each(|l| journal::note("voice", l)),
-            // Not what a closed microphone left behind.
-            Some(ToWorker::LiveAudio(pcm, ended)) if !ended.load(Ordering::Relaxed) => {
-                sound.sent(pcm).iter().for_each(|l| journal::note("voice", l))
-            }
-            Some(ToWorker::AudioEnd(_) | ToWorker::Live(None)) => {
-                sound.end().iter().for_each(|l| journal::note("voice", l))
-            }
+            Some(ToWorker::AudioEnd(_)) => sound.end().iter().for_each(|l| journal::note("voice", l)),
             _ => {}
         }
         if let Some(what) = msg.as_ref().and_then(app::asked) {
@@ -640,15 +652,6 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                     ui(ToUi::Idle); // with what it had handed to the planner
                 }
             }
-            Some(ToWorker::LiveAudio(_, ended)) if ended.load(Ordering::Relaxed) => continue,
-            Some(ToWorker::LiveAudio(pcm, _)) => {
-                if live.is_some()
-                    && let Some(c) = client.as_mut()
-                    && let Err(e) = c.send_audio(&pcm)
-                {
-                    ui(ToUi::Line(e));
-                }
-            }
             Some(ToWorker::Audio(pcm)) => {
                 if client.is_none() && talk_failed.is_none() {
                     talk_failed = start(&mut client, &mut brain, &mut bound);
@@ -747,7 +750,12 @@ fn worker(rx: Receiver<ToWorker>, ui: impl Fn(ToUi) + Clone + 'static, mut setti
                         }
                         continue;
                     }
-                    BrainEvent::LiveState(l) if !l.on => live = None,
+                    BrainEvent::LiveState(l) if l.on => *live_line(&line) = Some(c.audio_line()),
+                    // Ended by the brain, which drops the sound still on its way.
+                    BrainEvent::LiveState(_) => {
+                        live = None;
+                        *live_line(&line) = None;
+                    }
                     BrainEvent::LiveUsage(u) => {
                         if let Some((_, usd, _)) = live.as_mut() {
                             *usd = u.cost_usd;
@@ -868,13 +876,8 @@ fn speaker(rx: Receiver<Option<String>>) {
 // --------------------------------------------------------------- push to talk
 
 /// Record the default microphone as PCM16 24 kHz mono (Windows converts)
-/// until `stop`, handing each chunk to `sink` as `kind`; `on` once it records.
-fn record(
-    stop: Arc<AtomicBool>,
-    sink: Sender<ToWorker>,
-    on: impl FnOnce(),
-    kind: impl Fn(Vec<u8>) -> ToWorker,
-) -> Result<(), String> {
+/// until `stop`, handing what it hears to `sink`; `on` once it records.
+fn record(stop: Arc<AtomicBool>, on: impl FnOnce(), mut sink: impl FnMut(Vec<u8>)) -> Result<(), String> {
     let e = |what: &'static str| move |err: windows::core::Error| format!("microphone: {what}: {err}");
     // SAFETY: COM calls on this thread's apartment; buffers are read only
     // between GetBuffer and ReleaseBuffer.
@@ -899,7 +902,7 @@ fn record(
             .Initialize(
                 AUDCLNT_SHAREMODE_SHARED,
                 AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-                1_000_000, // 100 ms, in 100 ns units
+                10_000_000, // a second, in 100 ns units: what `sink` may take
                 0,
                 &format,
                 None,
@@ -913,21 +916,22 @@ fn record(
         on();
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
+            let mut heard = Vec::new();
             while capture.GetNextPacketSize().map_err(e("read"))? > 0 {
                 let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0u32, 0u32);
                 capture
                     .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
                     .map_err(e("read"))?;
                 let bytes = frames as usize * 2;
-                let chunk = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
-                    vec![0u8; bytes]
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
+                    heard.resize(heard.len() + bytes, 0);
                 } else {
-                    std::slice::from_raw_parts(data, bytes).to_vec()
-                };
-                capture.ReleaseBuffer(frames).map_err(e("read"))?;
-                if !chunk.is_empty() {
-                    let _ = sink.send(kind(chunk));
+                    heard.extend_from_slice(std::slice::from_raw_parts(data, bytes));
                 }
+                capture.ReleaseBuffer(frames).map_err(e("read"))?;
+            }
+            if !heard.is_empty() {
+                sink(heard);
             }
         }
         let _ = client.Stop();
@@ -989,14 +993,14 @@ fn talk_start(ui: &mut Ui, click: bool) {
     let (flag, sink) = (stop.clone(), ui.worker.clone());
     let report = ui.post.clone();
     std::thread::spawn(move || {
-        let loudest = std::cell::Cell::new(0);
-        let kind = |pcm: Vec<u8>| {
-            loudest.set(loudest.get().max(app::peak(&pcm)));
-            ToWorker::Audio(pcm)
+        let mut loudest = 0;
+        let send = |pcm: Vec<u8>| {
+            loudest = loudest.max(app::peak(&pcm));
+            let _ = sink.send(ToWorker::Audio(pcm));
         };
-        match record(flag, sink, || report(ToUi::MicOn), kind) {
+        match record(flag, || report(ToUi::MicOn), send) {
             Err(e) => report(ToUi::Halted(format!("{e}. Check Settings > Privacy > Microphone."))),
-            Ok(()) if (1..app::FAINT).contains(&loudest.get()) => report(ToUi::Note(app::FAINT_MIC.into())),
+            Ok(()) if (1..app::FAINT).contains(&loudest) => report(ToUi::Note(app::FAINT_MIC.into())),
             Ok(()) => {}
         }
     });
@@ -1074,14 +1078,25 @@ fn live_began(ui: &mut Ui) {
     }
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, sink, report) = (stop.clone(), ui.worker.clone(), ui.post.clone());
-    let last = ui.live_recorder.take();
+    let (last, line) = (ui.live_recorder.take(), ui.live_line.clone());
     ui.live_recorder = Some(std::thread::spawn(move || {
         if let Some(last) = last {
             let _ = last.join();
         }
-        let kind = |pcm| ToWorker::LiveAudio(pcm, flag.clone());
+        let mut sound = app::Sound::default();
+        let send = |pcm: Vec<u8>| {
+            // On its own line of code: the lock is free again before the send.
+            let line = live_line(&line).clone();
+            // Refused once muted or ended. A line that fails went with its
+            // session, which the worker tells the window.
+            if line.is_some_and(|l| l.send(&pcm, &flag).is_ok()) {
+                sound.sent(&pcm).iter().for_each(|l| journal::note("voice", l));
+            }
+        };
+        let recorded = record(flag.clone(), || {}, send);
+        sound.end().iter().for_each(|l| journal::note("voice", l));
         // Once muted or ended, its failure is no news for what runs now.
-        if let Err(e) = record(flag.clone(), sink.clone(), || {}, kind)
+        if let Err(e) = recorded
             && !flag.load(Ordering::Relaxed)
         {
             let why = format!("{e}. Check Settings > Privacy > Microphone.");
@@ -1101,7 +1116,9 @@ fn mute_clicked(ui: &mut Ui) {
         if let Some(stop) = ui.live_mic.take() {
             stop.store(true, Ordering::Relaxed);
             // A second of silence, so that words cut short still get their answer.
-            let _ = ui.worker.send(ToWorker::LiveAudio(vec![0; 48_000], Arc::default()));
+            // On a thread: this one never waits for the brain.
+            let line = live_line(&ui.live_line).clone();
+            std::thread::spawn(move || line.map(|l| l.send(&[0; 48_000], &AtomicBool::new(false))));
         }
     } else if ui.live_since.is_some() {
         live_began(ui);
@@ -1362,7 +1379,7 @@ fn tasks_clicked(ui: &mut Ui) {
 /// The newer version the button offers, if any.
 fn update_known(ui: &Ui) -> Option<&str> {
     let (s, mine) = (&ui.settings, update::installed(crate::BUILD)?);
-    (s.update_check && update::newer(&s.update_to, mine)).then_some(&s.update_to)
+    update::newer(&s.update_to, mine).then_some(&s.update_to)
 }
 
 /// Once a day too for an app that stays open; tried again each hour until
@@ -1371,6 +1388,23 @@ fn update_daily(ui: &mut Ui) {
     if ui.settings.update_check && ui.settings.update_day != today() {
         run_update(ui, false);
     }
+}
+
+const LOOKING: &str = "Checking…";
+
+/// The settings' button: look for an update now, and say what came of it.
+fn look_clicked(ui: &mut Ui) {
+    if ui.update.is_some() || update_known(ui).is_some() {
+        return update_clicked(ui);
+    }
+    run_update(ui, false);
+    // Also while a look of its own is under way: its answer is this one's.
+    ui.look = if ui.updating.is_some() {
+        LOOKING
+    } else {
+        "Not installed"
+    };
+    refresh_home(ui);
 }
 
 /// Run `freefall update` on its own thread; ToUi::Update has the result.
@@ -1402,9 +1436,15 @@ fn run_update(ui: &mut Ui, download: bool) {
 
 fn on_update(ui: &mut Ui, result: Result<Option<Update>, String>) {
     let download = ui.updating.take() == Some(true);
+    let asked = std::mem::replace(&mut ui.look, "Check now") == LOOKING;
+    match &result {
+        Err(_) if asked => ui.look = "No answer",
+        Ok(None) if asked => ui.look = "Up to date",
+        _ => {}
+    }
     match result {
         // The daily check says nothing when it fails: it is tried again.
-        Err(e) if download => append_history(ui.main, &format!("Error: Update: {e}")),
+        Err(e) if download || asked => append_history(ui.main, &format!("Error: Update: {e}")),
         Err(_) => {}
         Ok(found) => {
             let version = found.as_ref().map(|u| u.version.clone()).unwrap_or_default();
@@ -1541,7 +1581,40 @@ fn control(parent: HWND, class: PCWSTR, text: &str, style: u32, ex: WINDOW_EX_ST
     let font = font(Font::Body, dpi);
     // SAFETY: a control of ours; the font is never deleted.
     unsafe { SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1))) };
+    PLACES.with(|p| p.borrow_mut().push((h, r, dpi)));
     h
+}
+
+thread_local! {
+    /// Each control as it was made: where, at 96 DPI, and the scale then.
+    static PLACES: RefCell<Vec<(HWND, [i32; 4], u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The controls of `parent` at its monitor's scale, after that changed. The
+/// pill's are only given their font: `show_pill` places them.
+fn rescale(parent: HWND) {
+    // SAFETY: a plain query on our own window.
+    let dpi = unsafe { GetDpiForWindow(parent) };
+    let font = font(Font::Body, dpi);
+    let places = PLACES.with(|p| p.borrow().clone());
+    for (h, r, made) in places {
+        // SAFETY: controls of our own windows, which live as long as the app; the font is never deleted.
+        unsafe {
+            if !IsChild(parent, h).as_bool() {
+                continue;
+            }
+            if GetDlgCtrlID(h) == ID_HISTORY {
+                // A new font would undo its colours; its zoom keeps them.
+                SendMessageW(h, EM_SETZOOM, Some(WPARAM(dpi as usize)), Some(LPARAM(made as isize)));
+            } else {
+                SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+            }
+            if r != [0; 4] {
+                let [x, y, w, hh] = r.map(|v| scale(v, dpi));
+                let _ = SetWindowPos(h, None, x, y, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+    }
 }
 
 fn item(parent: HWND, id: i32) -> HWND {
@@ -1764,11 +1837,12 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
     let keys = list([194, 404, 180, 200], ID_TALK_KEYS);
     page.push(keys);
     page.push(button(
-        "Look for updates at each start (asks GitHub)",
+        "Updates at each start (GitHub)",
         BS_AUTOCHECKBOX,
-        [26, 432, 348, 22],
+        [26, 432, 236, 22],
         ID_UPDATE_CHECK,
     ));
+    page.push(button("Check now", BS_OWNERDRAW, [270, 431, 104, 24], ID_LOOK));
     page.push(label("", [26, 457, 348, 18], ID_VOICE));
     page.push(label("Your instructions, for every task", [26, 482, 240, 18], 0));
     page.push(button("Copy the log", BS_OWNERDRAW, [270, 474, 104, 24], ID_LOG));
@@ -2085,8 +2159,17 @@ fn refresh_home(ui: &Ui) {
     let busy = ui.pill.busy();
     let downloading = ui.updating == Some(true);
     set_text(ui.main, ID_UPDATE, if downloading { "Downloading…" } else { "Update" });
+    let known = ui.update.is_some() || update_known(ui).is_some();
+    let look = match known {
+        _ if downloading => "Downloading…",
+        true => "Update",
+        false => ui.look,
+    };
+    set_text(ui.main, ID_LOOK, look);
+    // SAFETY: our own button.
+    let _ = unsafe { EnableWindow(item(ui.main, ID_LOOK), !downloading && look != LOOKING) };
     if !on_settings(ui.main) {
-        let offer = downloading || ui.update.is_some() || update_known(ui).is_some();
+        let offer = downloading || known;
         // SAFETY: our own buttons.
         unsafe {
             let _ = ShowWindow(item(ui.main, ID_SEND), if busy { SW_HIDE } else { SW_SHOW });
@@ -2282,6 +2365,7 @@ fn on_command(ui: &mut Ui, id: i32, code: u32) {
         ID_TASKS => tasks_clicked(ui),
         ID_UPDATE => update_clicked(ui),
         ID_LOG => log_clicked(ui),
+        ID_LOOK => look_clicked(ui),
         ID_BACK => show_page(ui, false),
         ID_MODEL if code == CBN_EDITCHANGE => show_key_state(ui, get_text(ui.main, ID_MODEL).trim()),
         ID_MODEL if code == CBN_SELCHANGE => {
@@ -2737,6 +2821,18 @@ fn pill_mark(dc: HDC, p: &PillParts, r: &RECT, dpi: u32) {
 
 extern "system" fn pill_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_DPICHANGED => {
+            rescale(h);
+            // Later: `show_pill` may be what moved it to the other monitor.
+            // SAFETY: a message to our own window.
+            let _ = unsafe { PostMessageW(Some(h), WM_DISPLAYCHANGE, WPARAM(0), LPARAM(0)) };
+            LRESULT(0)
+        }
+        // Another main screen or size, or the taskbar moved.
+        WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
+            with_ui(show_pill);
+            LRESULT(0)
+        }
         WM_PAINT => {
             let (p, main, hint) = PILL.with(|p| p.borrow().clone());
             // SAFETY: painting our own window between BeginPaint and EndPaint.
@@ -3089,6 +3185,19 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 TIMER_UPDATE => with_ui(update_daily),
                 _ => None,
             };
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // SAFETY: Windows passes the rectangle it suggests on the new monitor.
+            unsafe {
+                let r = &*(lp.0 as *const RECT);
+                let (w, hh) = (r.right - r.left, r.bottom - r.top);
+                let _ = SetWindowPos(h, None, r.left, r.top, w, hh, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            fit(h, MAIN_SIZE[0], MAIN_SIZE[1]);
+            rescale(h);
+            // SAFETY: repaints our own window.
+            let _ = unsafe { RedrawWindow(Some(h), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN) };
             LRESULT(0)
         }
         WM_CLOSE => hide_main(h), // Quit is in the icon's menu
@@ -3532,6 +3641,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         saved: Vec::new(),
         last_task: None,
         updating: None,
+        look: "Check now",
         update: None,
         install: false,
         plan: Default::default(),
@@ -3541,6 +3651,7 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         ending: None,
         live_mic: None,
         live_recorder: None,
+        live_line: LiveLine::default(),
         live_since: None,
         front: None,
         voice,
@@ -3784,10 +3895,12 @@ fn run_inner() -> Result<(), String> {
         }
     };
     let worker_settings = settings.clone();
+    let live_line = LiveLine::default();
+    let worker_line = live_line.clone();
     let poster: Arc<dyn Fn(ToUi) + Send + Sync> = Arc::new(post.clone());
     let (voice_tx, voice_rx) = mpsc::channel();
     std::thread::spawn(move || speaker(voice_rx));
-    let worker_thread = std::thread::spawn(move || worker(worker_rx, post, worker_settings, pill_raw));
+    let worker_thread = std::thread::spawn(move || worker(worker_rx, post, worker_settings, pill_raw, worker_line));
     UI.with(|u| {
         *u.borrow_mut() = Some(Ui {
             main,
@@ -3804,6 +3917,7 @@ fn run_inner() -> Result<(), String> {
             saved,
             last_task: None,
             updating: None,
+            look: "Check now",
             update: None,
             install: false,
             plan: Default::default(),
@@ -3813,6 +3927,7 @@ fn run_inner() -> Result<(), String> {
             ending: None,
             live_mic: None,
             live_recorder: None,
+            live_line,
             live_since: None,
             front: None,
             voice: voice_tx,

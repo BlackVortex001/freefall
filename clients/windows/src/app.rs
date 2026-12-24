@@ -153,12 +153,9 @@ pub enum ToWorker {
     Mode(Mode),
     /// PCM16, 24 kHz, mono, while the talk keys are held.
     Audio(Vec<u8>),
-    /// Start Live voice with what is left of today's minutes, or end it (None);
-    /// and its microphone, which never becomes a
-    /// push to talk when Live ended meanwhile. Once the flag is set, what it
-    /// recorded before is dropped, not sent.
+    /// Start Live voice with what is left of today's minutes, or end it (None).
+    /// Its microphone does not come this way.
     Live(Option<std::time::Duration>),
-    LiveAudio(Vec<u8>, std::sync::Arc<std::sync::atomic::AtomicBool>),
     /// The talk keys were let go, with the pointer then.
     AudioEnd(Option<[f64; 2]>),
     /// Saved settings changed: a new session (and brain) on the next ask.
@@ -791,7 +788,7 @@ pub fn asked(m: &ToWorker) -> Option<String> {
         ToWorker::AudioEnd(_) => Some("let go of the talk keys".into()),
         ToWorker::Reconfigure(_) => Some("changed the settings".into()),
         ToWorker::Quit => Some("quits".into()),
-        ToWorker::Audio(_) | ToWorker::LiveAudio(..) | ToWorker::Target(_) => None,
+        ToWorker::Audio(_) | ToWorker::Target(_) => None,
     }
 }
 
@@ -840,16 +837,11 @@ pub fn merged(first: ToWorker, mut next: impl FnMut() -> Option<ToWorker>) -> (T
     const SECOND: usize = 48_000;
     let mut first = first;
     loop {
-        if !matches!(&first, ToWorker::Audio(pcm) | ToWorker::LiveAudio(pcm, _) if pcm.len() < SECOND) {
+        if !matches!(&first, ToWorker::Audio(pcm) if pcm.len() < SECOND) {
             return (first, None);
         }
         match (&mut first, next()) {
             (ToWorker::Audio(pcm), Some(ToWorker::Audio(more))) => pcm.extend(more),
-            (ToWorker::LiveAudio(pcm, on), Some(ToWorker::LiveAudio(more, same)))
-                if std::sync::Arc::ptr_eq(on, &same) =>
-            {
-                pcm.extend(more)
-            }
             (_, other) => return (first, other),
         }
     }
@@ -915,19 +907,13 @@ mod tests {
 
     #[test]
     fn waiting_sound_leaves_at_once_and_in_order() {
-        let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let other = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let run = |rest: Vec<ToWorker>| {
             let mut rest = rest.into_iter();
-            merged(ToWorker::LiveAudio(vec![1, 1], on.clone()), || rest.next())
+            merged(ToWorker::Audio(vec![1, 1]), || rest.next())
         };
-        let (m, next) = run(vec![ToWorker::LiveAudio(vec![2, 2], on.clone()), ToWorker::Stop]);
-        assert!(matches!(m, ToWorker::LiveAudio(p, _) if p == [1, 1, 2, 2]));
+        let (m, next) = run(vec![ToWorker::Audio(vec![2, 2]), ToWorker::Stop]);
+        assert!(matches!(m, ToWorker::Audio(p) if p == [1, 1, 2, 2]));
         assert!(matches!(next, Some(ToWorker::Stop)), "nothing taken is lost");
-        // Another recording has its own switch.
-        let (m, next) = run(vec![ToWorker::LiveAudio(vec![2, 2], other)]);
-        assert!(matches!(m, ToWorker::LiveAudio(p, _) if p == [1, 1]));
-        assert!(matches!(next, Some(ToWorker::LiveAudio(..))));
         let (m, _) = merged(ToWorker::Audio(vec![0; 480]), || Some(ToWorker::Audio(vec![0; 480])));
         assert!(matches!(m, ToWorker::Audio(p) if p.len() == 48_000), "a second at most");
         assert!(matches!(merged(ToWorker::Stop, || panic!()), (ToWorker::Stop, None)));

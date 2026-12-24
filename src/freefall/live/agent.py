@@ -27,6 +27,7 @@ from PIL import Image, ImageChops
 
 from .. import draw
 from ..audio.utterance import is_stop
+from ..brain.prompt import APP_TIPS
 from ..commands import POINTER, VERB_ALIASES, Command, Rejected, parse_line
 from ..decide.base import Question
 from ..server import saved
@@ -74,6 +75,7 @@ def live_prompt(
         "Say it is done, or give a result, only once the act has run and the app shows it. If the act failed, say so.",
         "Prefer the keyboard when the app takes it, it is faster than clicking: in the calculator, "
         'once it is in front, type "23+25=" (no press enter); do not click its buttons.',
+        *([APP_TIPS] if sys.platform == "win32" else []),
         "To close an app or window, never use open. When its window is in front "
         "(otherwise click its title bar first, then look at the new screen), send only "
         f"press {'alt+f4' if sys.platform == 'win32' else 'cmd+q'} in its own act; Freefall asks the user to confirm. "
@@ -884,7 +886,7 @@ class LiveAgent:
             out = await self.s.live_act(ready)
             if any(act_denied(o) for o in out):
                 self.denials += 1
-        failed = any(o.startswith("busy") or "denied" in o or "error" in o or "not drawn" in o for o in out)
+        failed = any(act_failed(o) for o in out)
         return {"ok": not failed, "done": out}
 
     async def tool_check(self, question: str = "") -> dict:

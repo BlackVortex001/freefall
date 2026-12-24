@@ -1,6 +1,9 @@
 //! How the app's windows look: colours, fonts, buttons, and a picture of a
 //! window for checking them (`freefall-app --shots`).
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
 use windows::Win32::Foundation::{COLORREF, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -48,11 +51,11 @@ pub enum Font {
     Large,
 }
 
-/// Windows' message font (Segoe UI) at `dpi`, each made once.
-/// shortcut: a window moved to a monitor with another scale keeps this size; handle WM_DPICHANGED if that matters.
+/// Windows' message font (Segoe UI) at `dpi`, each made once per scale.
 pub fn font(which: Font, dpi: u32) -> HGDIOBJ {
-    static FONTS: [std::sync::OnceLock<isize>; 3] = [const { std::sync::OnceLock::new() }; 3];
-    let font = *FONTS[which as usize].get_or_init(|| {
+    static FONTS: Mutex<BTreeMap<(u8, u32), isize>> = Mutex::new(BTreeMap::new());
+    let mut fonts = FONTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let font = *fonts.entry((which as u8, dpi)).or_insert_with(|| {
         let mut m = NONCLIENTMETRICSW {
             cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
             ..Default::default()

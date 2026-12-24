@@ -385,6 +385,12 @@ RECOVERY_HINTS = {
     "does. Click it by its position, or type into it with type #N; if it really needs focus, say so with say "
     "and ask the user to switch to Drive mode.",
 }
+# The Windows app's answer to open "Name" (clients/core/src/open.rs).
+NAME_REFUSED = ("bad_command: no Start menu app is named ", "bad_command: several Start menu apps match ")
+NAME_HINT = (
+    "the Start menu has no single app with that name. Use its full name, in the language of this computer, "
+    "or do the job another way."
+)
 MAX_RECOVERIES = 2  # refusals in a row before the task stops
 FOCUS_REPORT_LAG_S = 1.2  # a client.state this long after a focus move reflects it
 
@@ -398,7 +404,11 @@ def _cmd_serial(cmd_id) -> int:
 
 def recoverable(error, mode):
     """The planner hint for a client refusal it may recover from, else None."""
-    if not isinstance(error, str) or mode not in ("background", "dry-run"):
+    if not isinstance(error, str):
+        return None
+    if error.startswith(NAME_REFUSED):
+        return NAME_HINT  # nothing ran and nothing moved: safe in Drive too
+    if mode not in ("background", "dry-run"):
         return None
     return RECOVERY_HINTS.get(error.split(":")[0].strip())
 

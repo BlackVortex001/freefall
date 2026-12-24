@@ -4,13 +4,17 @@
 //! (127.0.0.1, ::1 or localhost). A remote brain over `wss://` is a later,
 //! opt-in step.
 
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, Cursor, ErrorKind, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use tungstenite::protocol::Role;
 use tungstenite::{Message, WebSocket};
 
+use crate::media::{self, MediaKind};
 use crate::protocol::SESSION_PATH;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +93,7 @@ fn reader_gone() -> io::Error {
 /// socket open keeps one parked thread until it closes or exits).
 struct Pipe {
     tcp: TcpStream,
+    out: Out,
     rx: Receiver<io::Result<Vec<u8>>>,
     buf: Vec<u8>,
     pos: usize,
@@ -121,6 +126,7 @@ impl Pipe {
                 }
             })?;
         Ok(Pipe {
+            out: Out(Arc::new(Mutex::new(tcp.try_clone()?))),
             tcp,
             rx,
             buf: Vec::new(),
@@ -200,12 +206,73 @@ impl Read for Pipe {
     }
 }
 
+/// The socket's writing end, shared by the session and its `AudioLine`.
+/// tungstenite passes whole WebSocket frames to `write`, and each call goes
+/// out in one piece, so the frames of two threads never mix.
+#[derive(Clone)]
+struct Out(Arc<Mutex<TcpStream>>);
+
+impl Out {
+    fn lock(&self) -> MutexGuard<'_, TcpStream> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// All of `bytes`, or the connection ends: after half a frame, whatever came
+/// next would be read as the rest of it.
+fn put(tcp: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
+    tcp.write_all(bytes).inspect_err(|_| {
+        let _ = tcp.shutdown(Shutdown::Both);
+    })
+}
+
+/// Sends Live voice's sound to the brain from a thread of its own, while the
+/// session's thread is busy with an action or waits for the person's answer.
+/// Once closed, or once the session is gone, sending fails.
+#[derive(Clone)]
+pub struct AudioLine {
+    closed: Arc<AtomicBool>,
+    out: Out,
+    started: Instant,
+    seq: Arc<AtomicU32>,
+}
+
+impl AudioLine {
+    /// `muted` is read at the last moment: nothing leaves once it is set.
+    pub fn send(&self, pcm: &[u8], muted: &AtomicBool) -> Result<(), String> {
+        let mut tcp = self.out.lock();
+        if self.closed.load(Ordering::SeqCst) || muted.load(Ordering::SeqCst) {
+            return Err("the microphone line is closed".into());
+        }
+        let frame = audio_frame(MediaKind::LiveAudio, self.started, &self.seq, pcm)?;
+        let mut ws = WebSocket::from_raw_socket(Cursor::new(Vec::new()), Role::Client, None);
+        ws.send(Message::binary(frame)).map_err(|e| e.to_string())?;
+        put(&mut tcp, ws.get_ref().get_ref()).map_err(|e| e.to_string())
+    }
+
+    /// What the session sends after this comes after all of the line's sound.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The next piece of microphone sound, as a media frame.
+pub(crate) fn audio_frame(kind: MediaKind, started: Instant, seq: &AtomicU32, pcm: &[u8]) -> Result<Vec<u8>, String> {
+    if pcm.is_empty() || pcm.len() % 2 != 0 {
+        return Err("audio: PCM16 needs whole samples".into());
+    }
+    let seq = seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let at = started.elapsed().as_secs_f64();
+    Ok(media::encode(kind, at, seq, pcm))
+}
+
 impl Write for Pipe {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.tcp.write(bytes)
+        put(&mut self.out.lock(), bytes)?;
+        Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.tcp.flush()
+        Ok(()) // a TcpStream holds nothing back
     }
 }
 
@@ -226,11 +293,23 @@ impl WsTransport {
         let addr = loopback_addr(url)?;
         let stream = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("cannot reach the brain: {e}"))?;
         stream.set_nodelay(true).ok();
+        // A brain that reads nothing for this long is gone: `put` ends the session.
+        stream.set_write_timeout(Some(Duration::from_secs(30))).ok();
         let mut pipe = Pipe::new(stream).map_err(|e| e.to_string())?;
         pipe.block_until = Some(deadline_after(timeout));
         let (mut ws, _resp) = tungstenite::client::client(url, pipe).map_err(|e| format!("handshake failed: {e}"))?;
         ws.get_mut().block_until = None;
         Ok(WsTransport { ws, close_reason: None })
+    }
+
+    pub(crate) fn audio_line(&self, started: Instant, seq: Arc<AtomicU32>) -> AudioLine {
+        let out = self.ws.get_ref().out.clone();
+        AudioLine {
+            closed: Arc::default(),
+            out,
+            started,
+            seq,
+        }
     }
 }
 
@@ -336,6 +415,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(PIPE_CHUNKS);
         feed(tx);
         Pipe {
+            out: Out(Arc::new(Mutex::new(tcp.try_clone().unwrap()))),
             tcp,
             rx,
             buf: Vec::new(),
@@ -410,6 +490,57 @@ mod tests {
             serve(tungstenite::accept(s).unwrap());
         });
         (url, handle)
+    }
+
+    #[test]
+    fn sound_leaves_while_the_session_is_busy_and_frames_never_mix() {
+        let (url, brain) = brain(|mut ws| {
+            let (mut sound, mut pictures) = (Vec::new(), 0);
+            while let Ok(m) = ws.read() {
+                if let Message::Binary(b) = m {
+                    match media::decode(&b).unwrap() {
+                        (MediaKind::LiveAudio, _, seq, pcm) => {
+                            assert!(pcm.iter().all(|x| *x == 7), "mixed with another frame");
+                            sound.push(seq);
+                            if sound.len() == 1 {
+                                ws.send(Message::text("heard")).unwrap();
+                            }
+                        }
+                        (_, _, _, picture) => {
+                            assert!(picture.iter().all(|x| *x == 9), "mixed with another frame");
+                            pictures += 1;
+                        }
+                    }
+                }
+                if sound.len() == 200 && pictures == 50 {
+                    break;
+                }
+            }
+            assert_eq!(sound, (1..=200).collect::<Vec<_>>());
+            assert_eq!(pictures, 50);
+        });
+        let mut t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
+        let line = t.audio_line(Instant::now(), Arc::default());
+        let on = AtomicBool::new(false);
+        assert!(line.send(&[7], &on).is_err(), "half a sample");
+        assert!(line.send(&[7, 7], &AtomicBool::new(true)).is_err(), "muted");
+        let mic = line.clone();
+        let mic =
+            std::thread::spawn(move || (0..200).for_each(|_| mic.send(&[7; 960], &AtomicBool::new(false)).unwrap()));
+        // The session sends nothing until the brain has heard the sound.
+        let heard = t.recv(Duration::from_secs(5)).unwrap();
+        assert_eq!(heard, Some(Incoming::Text("heard".into())));
+        for i in 0..50 {
+            let picture = media::encode(MediaKind::ScreenFrame, 0.0, i, &[9; 200_000]);
+            t.send_binary(picture).unwrap();
+        }
+        mic.join().unwrap();
+        brain.join().unwrap();
+        let closed = t.audio_line(Instant::now(), Arc::default());
+        closed.clone().close();
+        assert!(closed.send(&[7, 7], &on).is_err(), "closed for every copy");
+        drop(t);
+        assert!(line.send(&[7, 7], &on).is_err(), "the session is gone");
     }
 
     #[test]

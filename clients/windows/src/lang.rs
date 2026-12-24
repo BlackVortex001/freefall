@@ -304,10 +304,12 @@ const TABLE: &[(&str, &str)] = &[
         "La fin du journal est copiée : collez-la (Ctrl+V) à la personne qui vous aide.\n\nIl contient vos demandes, les réponses, les temps et les erreurs. Il ne contient ni son, ni image, ni clé. Relisez-le avant de le partager.\n\nLe journal complet est ici :\n{}",
     ),
     ("Keys to hold to talk", "Touches pour parler"),
-    (
-        "Look for updates at each start (asks GitHub)",
-        "Chercher les mises à jour au démarrage (GitHub)",
-    ),
+    ("Updates at each start (GitHub)", "Mises à jour au démarrage (GitHub)"),
+    ("Check now", "Chercher"),
+    ("Checking…", "Recherche…"),
+    ("Up to date", "À jour"),
+    ("No answer", "Sans réponse"),
+    ("Not installed", "Non installée"),
     (
         "Freefall {} is available: press Update to install it.",
         "Freefall {} est disponible : cliquez sur Mettre à jour pour l'installer.",
