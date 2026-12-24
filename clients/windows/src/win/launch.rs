@@ -476,15 +476,32 @@ mod tests {
             };
             all.iter().filter(chrome).count()
         };
-        let chrome = OpenTarget::App("Google Chrome".into());
-        open(&chrome).unwrap();
-        let end = Instant::now() + Duration::from_secs(20);
-        while shown() == 0 && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(200));
-        }
+        let list = || {
+            for w in probe::raw_windows().iter().filter(|w| w.on_screen()) {
+                eprintln!("{:?} {w:?}", probe::title(w.hwnd));
+            }
+        };
+        let wait = |what: &str, done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(15);
+            while !done() {
+                if Instant::now() > end {
+                    list();
+                    panic!("{what}");
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        // SAFETY: a plain query.
+        let front = || unsafe { GetForegroundWindow() }.0 as isize;
+        // Without its welcome screen, which takes the place of every page.
+        std::process::Command::new(app_path("chrome.exe").unwrap())
+            .args(["--no-first-run", "--no-default-browser-check", "about:blank"])
+            .spawn()
+            .unwrap();
+        wait("Chrome shows", &|| shown() > 0);
         std::thread::sleep(Duration::from_secs(2));
         let before = shown();
-        assert!(before > 0, "Chrome shows");
+        let chrome = OpenTarget::App("Google Chrome".into());
         open(&chrome).unwrap();
         std::thread::sleep(Duration::from_secs(2));
         assert_eq!(shown(), before, "no second window");
@@ -493,27 +510,39 @@ mod tests {
             host: "example.com".into(),
         };
         assert_eq!(open(&link).unwrap(), "example.com in chrome.exe");
-        // Minimized, it comes back.
-        for w in probe::raw_windows().iter().filter(|w| w.visible) {
-            if probe::image_path(w.pid).and_then(|p| winlist::browser(&p)).is_some() {
-                eprintln!("{:?} {w:?}", probe::title(w.hwnd));
+        wait("the page itself is in front", &|| {
+            probe::title(front()).contains("Example Domain")
+        });
+        assert_eq!(shown(), before, "a tab, not a window");
+        // Behind another app, then minimized, it comes back.
+        let window = front();
+        let mut other = std::process::Command::new("charmap.exe").spawn().unwrap();
+        wait("another app is in front", &|| {
+            input::allow_foreground();
+            for w in probe::raw_windows()
+                .iter()
+                .filter(|w| w.on_screen() && w.pid == other.id())
+            {
+                // SAFETY: a plain call on a window that is there.
+                let _ = unsafe { SetForegroundWindow(probe::hwnd(w.hwnd)) };
             }
-        }
-        let window = probe::hwnd(window_of("chrome.exe").unwrap());
-        // SAFETY: a plain call on a window that is there.
-        let _ = unsafe { ShowWindowAsync(window, windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE) };
-        let end = Instant::now() + Duration::from_secs(10);
-        while !unsafe { IsIconic(window) }.as_bool() && Instant::now() < end {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        eprintln!(
-            "minimized {:?} before the end",
-            end.checked_duration_since(Instant::now())
-        );
-        assert!(unsafe { IsIconic(window) }.as_bool(), "{window:?} is minimized");
+            probe::pid_of(probe::hwnd(front())) == other.id()
+        });
         open(&chrome).unwrap();
-        assert!(!unsafe { IsIconic(window) }.as_bool(), "it came back");
+        assert_eq!(front(), window, "back from behind");
+        // SAFETY: plain calls on a window that is there.
+        let _ = unsafe {
+            ShowWindowAsync(
+                probe::hwnd(window),
+                windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE,
+            )
+        };
+        let small = || unsafe { IsIconic(probe::hwnd(window)) }.as_bool();
+        wait("Chrome is minimized", &small);
+        open(&chrome).unwrap();
+        wait("it came back", &|| !small() && front() == window);
         assert_eq!(shown(), before);
+        let _ = other.kill();
         let _ = std::process::Command::new("taskkill")
             .args(["/IM", "chrome.exe", "/F"])
             .status();
