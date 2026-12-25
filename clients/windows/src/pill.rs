@@ -58,6 +58,7 @@ impl Pill {
     /// Live voice starts, or ended.
     pub fn set_live(&mut self, on: bool) {
         self.live = on.then(|| (tr("Live: connecting…").into(), 0.0, false));
+        self.opening = on;
         self.closing = 0;
         if matches!(self.phase, Phase::Hidden | Phase::Live | Phase::Done { .. }) {
             self.phase = self.rest();
@@ -186,8 +187,13 @@ impl Pill {
                 (p, _) => p,
             };
         }
-        if let (ToUi::Live(news), Some((words, usd, _))) = (m, self.live.as_mut()) {
+        if let (ToUi::MicOn, true, Some((words, ..))) = (m, self.opening, self.live.as_mut()) {
+            // Even before the model listens: what is said now is kept for it.
+            *words = tr("Live: speak when you want").into();
+        }
+        if let (ToUi::Live(news), Some((words, usd, muted))) = (m, self.live.as_mut()) {
             match news {
+                Live::On if self.opening && !*muted => *words = tr("Wait: opening the microphone…").into(),
                 Live::On => *words = tr("Live: speak when you want").into(),
                 Live::Text { text, .. } if !text.trim().is_empty() => *words = text.clone(),
                 Live::Cost(now, _) => *usd = *now,
@@ -345,6 +351,23 @@ mod tests {
         p.on(&ToUi::Idle);
         assert_eq!((p.phase, p.text().0.as_str()), (Phase::Done { ok: true }, "4"));
         assert!(p.linger().is_some_and(|s| s >= 3.0));
+    }
+
+    #[test]
+    fn live_says_speak_only_once_the_microphone_hears() {
+        for mic_first in [true, false] {
+            let mut p = Pill::default();
+            p.set_live(true);
+            assert_eq!(p.text().0, "Live: connecting…");
+            if !mic_first {
+                p.on(&ToUi::Live(Live::On));
+                assert_eq!(p.text().0, "Wait: opening the microphone…");
+            }
+            p.on(&ToUi::MicOn);
+            assert_eq!(p.text().0, "Live: speak when you want");
+            p.on(&ToUi::Live(Live::On));
+            assert_eq!(p.text().0, "Live: speak when you want");
+        }
     }
 
     #[test]

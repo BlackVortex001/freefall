@@ -61,7 +61,7 @@ pub enum ToUi {
     Line(String),
     /// Something to know that is no result (who gets the voice): history only.
     Note(String),
-    /// The talk keys' microphone records from here on.
+    /// The microphone, of the talk keys or of Live, gives sound from here on.
     MicOn,
     /// Recording and any task ended at once, not by the brain (Esc twice, no
     /// microphone), and why.
@@ -96,7 +96,7 @@ pub enum ToUi {
 /// News of Live voice.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Live {
-    /// The model listens: the microphone may start.
+    /// The model listens.
     On,
     /// It ended, by itself when there is a reason.
     Off(Option<String>),
@@ -935,6 +935,28 @@ impl Sound {
     }
 }
 
+/// What was said before Live is connected: the last 30 seconds of it, given
+/// out in pieces of at most a second.
+#[derive(Default)]
+pub struct Early(Vec<u8>);
+
+impl Early {
+    const SECOND: usize = 48_000;
+
+    pub fn push(&mut self, pcm: &[u8]) {
+        self.0.extend_from_slice(pcm);
+        let over = self.0.len().saturating_sub(30 * Self::SECOND);
+        self.0.drain(..over);
+    }
+
+    pub fn take(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.0)
+            .chunks(Self::SECOND)
+            .map(<[u8]>::to_vec)
+            .collect()
+    }
+}
+
 /// `first`, with the microphone sound waiting behind it (`next`), at most a
 /// second at once; and the message that comes after, if one was taken.
 ///
@@ -1025,6 +1047,19 @@ mod tests {
         let (m, _) = merged(ToWorker::Audio(vec![0; 480]), || Some(ToWorker::Audio(vec![0; 480])));
         assert!(matches!(m, ToWorker::Audio(p) if p.len() == 48_000), "a second at most");
         assert!(matches!(merged(ToWorker::Stop, || panic!()), (ToWorker::Stop, None)));
+    }
+
+    #[test]
+    fn words_said_while_live_connects_are_kept_in_order() {
+        let mut e = Early::default();
+        (0..150u8).for_each(|n| e.push(&[n; 960])); // 3 s, 20 ms at a time
+        let pieces = e.take();
+        assert!(pieces.iter().all(|p| p.len() <= 48_000));
+        assert_eq!(pieces.concat(), (0..150u8).flat_map(|n| [n; 960]).collect::<Vec<_>>());
+        assert!(e.take().is_empty()); // given out once
+        (0..40u8).for_each(|n| e.push(&[n; 48_000]));
+        let kept = e.take();
+        assert_eq!((kept.len(), kept[0][0], kept[29][0]), (30, 10, 39)); // never without end
     }
 
     #[test]

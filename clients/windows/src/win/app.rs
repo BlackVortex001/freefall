@@ -891,7 +891,8 @@ fn speaker(rx: Receiver<Option<String>>) {
 // --------------------------------------------------------------- push to talk
 
 /// Record the default microphone as PCM16 24 kHz mono (Windows converts)
-/// until `stop`, handing what it hears to `sink`; `on` once it records.
+/// until `stop`, handing what it hears to `sink`; `on` with the first sound
+/// (a Bluetooth headset can take seconds to give it).
 fn record(stop: Arc<AtomicBool>, on: impl FnOnce(), mut sink: impl FnMut(Vec<u8>)) -> Result<(), String> {
     let e = |what: &'static str| move |err: windows::core::Error| format!("microphone: {what}: {err}");
     // SAFETY: COM calls on this thread's apartment; buffers are read only
@@ -928,7 +929,7 @@ fn record(stop: Arc<AtomicBool>, on: impl FnOnce(), mut sink: impl FnMut(Vec<u8>
             return Ok(()); // ended while Windows got the microphone ready
         }
         client.Start().map_err(e("start"))?;
-        on();
+        let mut on = Some(on);
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
             let mut heard = Vec::new();
@@ -946,6 +947,9 @@ fn record(stop: Arc<AtomicBool>, on: impl FnOnce(), mut sink: impl FnMut(Vec<u8>
                 capture.ReleaseBuffer(frames).map_err(e("read"))?;
             }
             if !heard.is_empty() {
+                if let Some(on) = on.take() {
+                    on();
+                }
                 sink(heard);
             }
         }
@@ -1069,6 +1073,8 @@ fn live_clicked(ui: &mut Ui) {
     }
     let _ = ui.voice.send(None);
     ui.pill.set_live(true);
+    *live_line(&ui.live_line) = None; // of the last Live: its sound must not go there
+    live_listen(ui);
     if ui.settings.mode == Mode::Drive {
         // SAFETY: our own window; out of the way, as when a task starts.
         unsafe {
@@ -1082,7 +1088,7 @@ fn live_clicked(ui: &mut Ui) {
     }
 }
 
-/// Live listens now: only from here on does the microphone record.
+/// The model listens now.
 fn live_began(ui: &mut Ui) {
     if ui.pill.live().is_none() {
         // Ended before it was ready: it must not run unseen.
@@ -1090,6 +1096,11 @@ fn live_began(ui: &mut Ui) {
         return;
     }
     ui.live_since.get_or_insert_with(Instant::now);
+}
+
+/// Open the microphone of Live, from the click that starts it: what is said
+/// before the model listens waits here, and is dropped if Live never starts.
+fn live_listen(ui: &mut Ui) {
     if ui.live_mic.is_some() || ui.pill.muted() {
         return;
     }
@@ -1105,16 +1116,21 @@ fn live_began(ui: &mut Ui) {
         let open = live_line(&line).clone();
         let _ = open.map(|l| l.mute(false));
         let mut sound = app::Sound::default();
+        let mut early = app::Early::default();
         let send = |pcm: Vec<u8>| {
+            early.push(&pcm);
             // On its own line of code: the lock is free again before the send.
             let line = live_line(&line).clone();
-            // Refused once muted or ended. A line that fails went with its
-            // session, which the worker tells the window.
-            if line.is_some_and(|l| l.send(&pcm, &flag).is_ok()) {
-                sound.sent(&pcm).iter().for_each(|l| journal::note("voice", l));
+            let Some(line) = line else { return };
+            for pcm in early.take() {
+                // Refused once muted or ended. A line that fails went with its
+                // session, which the worker tells the window.
+                if line.send(&pcm, &flag).is_ok() {
+                    sound.sent(&pcm).iter().for_each(|l| journal::note("voice", l));
+                }
             }
         };
-        let recorded = record(flag.clone(), || {}, send);
+        let recorded = record(flag.clone(), || report(ToUi::MicOn), send);
         sound.end().iter().for_each(|l| journal::note("voice", l));
         // Once muted or ended, its failure is no news for what runs now.
         if let Err(e) = recorded
@@ -1133,21 +1149,25 @@ fn live_began(ui: &mut Ui) {
 fn mute_clicked(ui: &mut Ui) {
     let off = !ui.pill.muted();
     let recording = if off { ui.live_mic.take() } else { None };
-    // Without a recording nothing was sent: closed at once.
-    ui.pill.mute(off, recording.is_some());
-    if let Some(stop) = recording {
+    if let Some(stop) = &recording {
         stop.store(true, Ordering::SeqCst);
+    }
+    // Read once nothing more can leave. Without a recording or a line, nothing
+    // was sent: closed at once.
+    let line = live_line(&ui.live_line).clone();
+    ui.pill.mute(off, recording.is_some() && line.is_some());
+    if recording.is_some() {
         // Behind the last sound, in the order of the clicks, and on a thread:
         // this one never waits for the brain.
-        let (last, line) = (ui.live_recorder.take(), live_line(&ui.live_line).clone());
+        let last = ui.live_recorder.take();
         ui.live_recorder = Some(std::thread::spawn(move || {
             if let Some(last) = last {
                 let _ = last.join();
             }
             let _ = line.map(|l| l.mute(true)); // a line that fails went with its session
         }));
-    } else if !off && ui.live_since.is_some() {
-        live_began(ui);
+    } else if !off {
+        live_listen(ui);
     }
     show_pill(ui);
 }
