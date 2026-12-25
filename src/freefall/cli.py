@@ -1795,11 +1795,13 @@ def exit_with_app(stdin=None) -> None:
     import signal
     import threading
 
-    stream = stdin or sys.stdin.buffer
+    # Not a buffered read: Python aborts at exit while another thread holds that
+    # lock, so a command that ended well (a ChatGPT sign-in) looked failed.
+    fd = (stdin or sys.stdin).fileno()
 
     def watch():
         try:
-            while stream.read(4096):
+            while os.read(fd, 4096):
                 pass
         except (OSError, ValueError):
             pass

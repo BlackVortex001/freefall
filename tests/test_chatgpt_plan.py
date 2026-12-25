@@ -309,3 +309,15 @@ def test_the_provider_is_found_by_name(tmp_path):
 def test_windows_seals_for_the_user():
     sealed = cp._seal("refresh-é")
     assert "refresh" not in sealed and cp._unseal(sealed) == "refresh-é"
+
+
+def test_the_command_ends_well_while_the_app_holds_its_stdin(tmp_path):
+    import os
+    import subprocess
+
+    env = dict(os.environ, FREEFALL_EXIT_WITH_APP="1", FREEFALL_DATA_DIR=str(tmp_path))
+    cmd = [sys.executable, "-B", "-m", "freefall.cli", "chatgpt", "status"]
+    pipe = subprocess.PIPE
+    with subprocess.Popen(cmd, stdin=pipe, stdout=pipe, stderr=pipe, env=env) as p:
+        assert p.wait(60) == 0, p.stderr.read()
+        assert p.stdout.read().split() == [b"signed_in=false"]
