@@ -1651,7 +1651,16 @@ class Session:
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
     async def live_start(self, provider=None, speak=False):
-        from ..live import LiveAgent, ProviderGrounder, Resolver, can_check, fallbacks, live_prompt, make_backend
+        from ..live import (
+            LiveAgent,
+            ProviderGrounder,
+            Resolver,
+            can_check,
+            fallbacks,
+            live_prompt,
+            make_backend,
+            voice_prompt,
+        )
 
         if self.live is not None or self.guard_tripped():
             return
@@ -1711,17 +1720,30 @@ class Session:
                 decider = get_decider(cfg.decider, cfg)
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
-                prompt = live_prompt(
-                    language=language_name(cfg.stt_language),
-                    opens=(not self.local and self.mode != "guide") if mac else self.opens_off_mac(self.mode),
-                    # The macOS app can change mode while Live is on; the others end it.
-                    dry_run=not mac and self.mode == "dry-run",
-                    checks=can_check(decider),
-                    saved_tasks=bool(saved.load()),
-                    proof=self.platform == "windows" and self.mode != "dry-run",
-                )
+                # The Windows app: Live talks, the planner of typed tasks works.
+                delegates = self.platform == "windows" and not self.local
+                if delegates:
+                    prompt = voice_prompt(language=language_name(cfg.stt_language), dry_run=self.mode == "dry-run")
+                else:
+                    prompt = live_prompt(
+                        language=language_name(cfg.stt_language),
+                        opens=(not self.local and self.mode != "guide") if mac else self.opens_off_mac(self.mode),
+                        # The macOS app can change mode while Live is on; the others end it.
+                        dry_run=not mac and self.mode == "dry-run",
+                        checks=can_check(decider),
+                        saved_tasks=bool(saved.load()),
+                    )
                 verifier = self.checker(decider) if self.platform == "windows" and not self.local else None
-                agent = LiveAgent(self, backend, resolver, decider, speak=speak, prompt=prompt, verifier=verifier)
+                agent = LiveAgent(
+                    self,
+                    backend,
+                    resolver,
+                    decider,
+                    speak=speak,
+                    prompt=prompt,
+                    verifier=verifier,
+                    delegates=delegates,
+                )
                 await agent.start()
                 break
             except Exception as exc:

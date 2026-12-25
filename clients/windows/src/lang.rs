@@ -167,7 +167,6 @@ const TABLE: &[(&str, &str)] = &[
     ("mic on", "micro ouvert"),
     ("mic off", "micro coupé"),
     ("mic closing", "coupure du micro"),
-    ("screen shared", "écran partagé"),
     ("Live: connecting…", "Live : connexion…"),
     ("Live: speak when you want", "Live : parlez quand vous voulez"),
     ("Live is on: just speak", "Live est actif : parlez"),
@@ -221,10 +220,11 @@ const TABLE: &[(&str, &str)] = &[
     (
         app::LIVE_CONSENT,
         "Voix Live\n\n\
-         Tant qu'elle est active, votre micro et votre écran vont à OpenAI en permanence, pas seulement quand vous demandez quelque chose.\n\n\
-         Elle se paie avec votre clé API OpenAI, pas avec votre forfait ChatGPT : environ 0,10 à 0,50 $ pour 3 minutes. \
+         Tant qu'elle est active, votre micro va à OpenAI en permanence, pas seulement quand vous demandez quelque chose. \
+         Quand vous demandez quelque chose, le modèle choisi dans Réglages le fait, comme une tâche écrite, et reçoit votre écran.\n\n\
+         La voix se paie avec votre clé API OpenAI, pas avec votre forfait ChatGPT. \
          Le coût s'affiche pendant l'utilisation. Elle s'arrête seule après 2 minutes de silence, à environ 1 $, \
-         ou à la limite par jour des Réglages. « Couper le micro » ferme le micro ; l'écran est toujours envoyé.\n\n\
+         ou à la limite par jour des Réglages. « Couper le micro » ferme le micro.\n\n\
          Elle répond par écrit. Démarrer ?",
     ),
     (
@@ -682,7 +682,6 @@ const TABLE: &[(&str, &str)] = &[
     ("mic on · {}", "micro ouvert · {t}"),
     ("mic off · {}", "micro coupé · {t}"),
     ("mic closing · {}", "coupure du micro · {t}"),
-    ("screen shared · {}", "écran partagé · {t}"),
     ("{} · Esc twice stops", "{t} · Échap deux fois arrête"),
 ];
 
@@ -713,7 +712,7 @@ mod tests {
             ),
             ("Error: No speech heard", "Erreur : Aucune parole entendue"),
             ("mic on · Esc twice stops", "micro ouvert · Échap deux fois arrête"),
-            ("mic off · screen shared · $0.12", "micro coupé · écran partagé · $0.12"),
+            ("mic off · $0.12", "micro coupé · $0.12"),
             ("Open https://a.b/?x={t}&y={}", "Ouvrir https://a.b/?x={t}&y={}"),
             ("something new", "something new"),
         ] {

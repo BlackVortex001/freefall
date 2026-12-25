@@ -117,10 +117,11 @@ pub const LIVE_MINUTES: [(u32, &str); 4] = [(10, "10 min"), (30, "30 min"), (60,
 /// One conversation costs at most about this.
 pub const LIVE_MAX_USD: f64 = 1.0;
 pub const LIVE_CONSENT: &str = "Live voice\n\n\
-    While it is on, your microphone and your screen go to OpenAI all the time, not only when you ask something.\n\n\
-    It is paid with your OpenAI API key, not with your ChatGPT plan: about $0.10 to $0.50 for 3 minutes. \
+    While it is on, your microphone goes to OpenAI all the time, not only when you ask something. \
+    When you ask for something, the model chosen in Settings does it, as for a typed task, and gets your screen.\n\n\
+    The voice is paid with your OpenAI API key, not with your ChatGPT plan. \
     The cost shows while it runs. It ends by itself after 2 minutes of silence, at about $1, \
-    or at the daily limit in Settings. Mute closes the microphone; the screen is still sent.\n\n\
+    or at the daily limit in Settings. Mute closes the microphone.\n\n\
     It answers in writing. Start?";
 
 /// Why Live must end now, if it must: `quiet` since the last word or step,

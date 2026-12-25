@@ -202,7 +202,7 @@ def test_openai_session_update_has_tools_and_vad():
 def test_live_is_told_the_language_and_how_to_open_apps(monkeypatch):
     async def prompt(mode, language="fr", capabilities=("open", "ax.query")):
         s, _ = local_session()
-        s.local, s.platform, s.mode, s.capabilities = False, "windows", mode, set(capabilities)
+        s.local, s.platform, s.mode, s.capabilities = False, "linux", mode, set(capabilities)
         s.cfg.stt_language = language
         backend = FakeLiveBackend()
         backend.connect = AsyncMock()

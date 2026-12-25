@@ -268,10 +268,9 @@ impl Pill {
     /// The main text, and the quieter one after it.
     pub fn text(&self) -> (String, String) {
         let mic = match self.live {
-            // The screen is still sent when the microphone is closed.
-            Some((.., true)) if self.closing > 0 => "mic closing · screen shared",
-            Some((.., true)) => "mic off · screen shared",
-            Some(_) => "mic on · screen shared",
+            Some((.., true)) if self.closing > 0 => "mic closing",
+            Some((.., true)) => "mic off",
+            Some(_) => "mic on",
             None => "",
         };
         let (main, hint) = match self.phase {
@@ -440,7 +439,7 @@ mod tests {
         p.on(&ToUi::Live(Live::On));
         assert_eq!(p.phase, Phase::Live);
         p.on(&ToUi::Live(Live::Cost(0.123, None)));
-        assert_eq!(p.text().1, "mic on · screen shared · $0.12");
+        assert_eq!(p.text().1, "mic on · $0.12");
         p.on(&ToUi::Status("Thinking".into()));
         assert_eq!(p.phase, Phase::Working);
         assert!(p.text().1.contains("mic on"), "never hidden that it listens");
@@ -453,13 +452,10 @@ mod tests {
         p.on(&ToUi::Live(Live::Muted(false)));
         p.on(&ToUi::Live(Live::Muted(true)));
         p.work("", "Working");
-        assert!(
-            p.muted() && p.text().1.contains("mic off · screen shared"),
-            "a new step keeps it muted"
-        );
+        assert!(p.muted() && p.text().1.contains("mic off"), "a new step keeps it muted");
         p.mute(false, true);
         p.ask();
-        assert_eq!(p.text().1, "mic on · screen shared");
+        assert_eq!(p.text().1, "mic on");
         p.answered();
         p.on(&ToUi::Idle);
         assert_eq!((p.phase, p.live()), (Phase::Live, Some(0.123)));
