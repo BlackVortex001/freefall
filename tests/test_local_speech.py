@@ -3,6 +3,7 @@
 import ast
 import asyncio
 import hashlib
+import importlib.util
 import os
 import re
 import subprocess
@@ -253,3 +254,36 @@ if __name__ == "__main__":
         if not ended:
             os.kill(child, 9)
     assert ended
+
+
+@pytest.mark.parametrize(
+    "step",
+    ["local_speech._new_pool().submit(int, '5').result()", "__import__('onnxruntime')", "__import__('numpy')"],
+)
+def test_the_model_can_start_while_the_brain_watches_its_stdin(step):
+    """The app holds the brain's stdin open. On Windows whoever only looks at
+    that pipe during the blocked read waits too: a new process, or a DLL's start."""
+    if "import" in step and importlib.util.find_spec(step.split("'")[1]) is None:
+        pytest.skip("the local-stt extra is not installed")
+    brain = f"""
+import faulthandler, os, sys, time
+from freefall.audio import local_speech
+from freefall.cli import exit_with_app
+if __name__ == "__main__":
+    exit_with_app()
+    time.sleep(0.5)
+    faulthandler.dump_traceback_later(20, exit=True)
+    {step}
+    print("started", flush=True)
+    os._exit(0)
+"""
+    with subprocess.Popen(
+        [sys.executable, "-c", brain],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    ) as p:
+        out = p.stdout.readline()
+        said = out if out == "started\n" else out + p.stdout.read()
+    assert said == "started\n"

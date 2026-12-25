@@ -82,6 +82,22 @@ jobs:
           path: shots
           if-no-files-found: error
           retention-days: 14
+  # The brain's own tests alone, in about a minute: a push that says [brain].
+  brain:
+    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[brain]')
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.13"
+      - shell: bash
+        run: |
+          python -m pip install --quiet -e ".[local-stt]" pytest==9.2.0
+          python -m pytest -q -p no:cacheprovider tests/test_local_speech.py -k "stdin or own"
   # The real capture, UI Automation and hooks on a desktop, as ci.yml does.
   # The MSI waits for it.
   e2e:
@@ -123,6 +139,8 @@ jobs:
           python -m pytest -q -p no:cacheprovider tests/test_live_proof.py tests/test_live_mute.py \
             tests/test_proof_of_result.py tests/test_spend.py tests/test_shareable_log.py \
             tests/test_measure_log.py tests/test_ci_each_test.py
+          python -m pip install --quiet -e ".[local-stt]"
+          python -m pytest -q -p no:cacheprovider tests/test_local_speech.py -k "stdin or own"
   msi:
     needs: e2e  # on the same commit: failed or skipped, there is no MSI
     # One MSI per round: a push builds only when its last commit says [build].
