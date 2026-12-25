@@ -46,7 +46,8 @@ class Room:
             s.job = asyncio.create_task(asyncio.sleep(30))
             return {"task_id": s.tasks.add(text).id, "state": "active"}
 
-        async def correct(text):
+        async def correct(text, heard=False):
+            assert heard, "an open microphone: it may not be meant for Freefall"
             self.did.append(("correct", text))
 
         async def pause():

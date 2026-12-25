@@ -57,6 +57,11 @@ HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
 MAX_INSTRUCTIONS_CHARS = 2000
 PAUSE_MAX_S = 300  # a task the user paused stops alone after this
+HEARD_HINT = (
+    "An open microphone is on: the task may be words said to someone else, or a fragment written down wrong. If it "
+    "clearly asks for nothing that you can do on this computer, do not act: say one short sentence. When the task "
+    "makes sense as a request, do it without asking."
+)
 
 
 class LiveStartError(ValueError):
@@ -1149,6 +1154,8 @@ class Session:
             hint = instructions_hint(self.instructions)
             b.hints.append(hint)
             b.private_hints.append(hint)
+        if planning and self.live is not None and self.live.own_words:
+            b.hints.append(HEARD_HINT)
         if planning and self.memory:
             hint = memory_hint(self.memory)
             b.hints.append(hint)
@@ -1302,13 +1309,14 @@ class Session:
         self.resumed.set()
         await self.label("Thinking")
 
-    async def correct(self, text):
+    async def correct(self, text, heard=False):
+        """heard: words an open microphone caught, maybe not meant for Freefall."""
         if is_stop(text):
             await self.stop()
             return None
         t = self.tasks.get(self.current)
         await self.pause()
-        self.planning.correct(text)
+        self.planning.correct(text, heard)
         self.planning.recording = None  # the routine would replay the uncorrected request
         await self.resume(corrected=True)
         return self.describe(t)
@@ -1449,10 +1457,10 @@ class Session:
                 note = result.summary or result.status
                 if result.status == "asked":
                     self.asked.add(t.id)
-                    if self.platform == "windows" and not self.local and note.rstrip().endswith("?"):
-                        # That app shows "done" as a success: a question is none.
+                    if self.platform == "windows" and not self.local:
+                        # That app shows "done" as a success: a question is none, nor is a refusal.
                         self.stopped.add(t.id)
-                        note = f"Waiting for you: {note}"
+                        note = f"Waiting for you: {note}" if note.rstrip().endswith("?") else f"Answer: {note}"
                 self.tasks.note(note, t.id)
                 if getattr(b, "recording", None) is not None:
                     candidate = b.recording.candidate(result.status)

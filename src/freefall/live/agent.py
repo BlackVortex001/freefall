@@ -1323,7 +1323,7 @@ class LiveAgent:
                 return {"ok": False, "error": "delegate needs text"}
             if self.own_words and self._job_runs() and s.steerable():
                 self.held_job = False
-                await s.correct(text)
+                await s.correct(text, heard=True)
                 return {"ok": True}
             if s.paused:
                 return {"ok": False, "error": "a job is on hold: correct or resume it, or stop it first"}
@@ -1359,10 +1359,11 @@ class LiveAgent:
             await asyncio.gather(job, return_exceptions=True)
         d = self.s.describe(self.s.tasks.get(task_id))
         note = (d.get("notes") or [""])[-1]
+        ended = d["state"] == "done" or (task_id in self.s.asked and not note.endswith("?"))
         if self.proof:
-            self.proof.job = "done" if d["state"] == "done" else "failed"
+            self.proof.job = "done" if ended else "failed"
         text = f"[Freefall note] Delegated task #{task_id} ended ({d['state']}): {note}"[:500]
-        if self.delegates and d["state"] != "done" and heard:
+        if self.delegates and not ended and heard:
             # The model hears the sound itself, and names less well than the transcription.
             text += f' Transcription of what the user had said: "{heard}". If you gave another name, delegate it again with that one.'
         await self.backend.send_text(text)

@@ -724,6 +724,7 @@ const TABLE: &[(&str, &str)] = &[
     ),
     ("Not verified: {}", "Non vérifié : {}"),
     ("Waiting for you: {}", "En attente de ta réponse : {}"),
+    ("Answer: {}", "Réponse : {}"),
     (
         "Still working: nothing is checked yet",
         "Toujours en cours : rien n'est encore vérifié",

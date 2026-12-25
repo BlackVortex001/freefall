@@ -95,9 +95,10 @@ def test_a_question_waits_for_the_person_and_is_no_success(monkeypatch):
     end = run(rig)
     assert (end["state"], end["notes"][-1]) == ("stopped", "Waiting for you: Which song?")
     assert not rig.errors and len(rig.prompts) == 2
-    # An answer alone, with nothing done, still ends the task.
+    # An answer or a refusal, with nothing done, ends the task and is no success either.
     rig = rig_with(monkeypatch, ['say "It is ten."\n'], Eyes(YES))
-    assert run(rig)["state"] == "done"
+    end = run(rig)
+    assert (end["state"], end["notes"][-1]) == ("stopped", "Answer: It is ten.") and not rig.errors
 
 
 def test_a_result_too_many_is_never_taken_for_seen(monkeypatch):

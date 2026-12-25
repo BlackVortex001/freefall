@@ -264,3 +264,20 @@ def test_instructions_reach_the_planner_but_not_the_log_or_the_gate(monkeypatch)
         assert any("Firefox" in h for h in b.private_hints)
 
     play(rig, scenario)
+
+
+def test_words_an_open_microphone_caught_may_be_ignored(monkeypatch):
+    rig = Rig(monkeypatch, ["click 12 20\n", 'done "ok"\n'])
+    once(rig, rig.refuse)
+
+    async def scenario():
+        await rig.send("input.text.append", text="open the calendar")
+        await rig.held()
+        b = rig.s.planning
+        await rig.s.correct("dinner is ready", heard=True)
+        await rig.finish()
+        assert "dinner is ready" in rig.prompts[1] and "go on with the task" in rig.prompts[1]
+        assert "corrected the task" not in rig.prompts[1]
+        assert "no part of the task if said to someone else" in b.task, "the done check does not wait for it"
+
+    play(rig, scenario)

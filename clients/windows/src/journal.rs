@@ -183,6 +183,7 @@ const PRIVATE_HEADS: &[&str] = &[
     "Not verified",
     "Partly done",
     "Waiting for you",
+    "Answer:",
     "confirm true",
     "confirm false",
     "open link true",

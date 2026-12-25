@@ -685,6 +685,7 @@ fn how_it_ended(t: &freefall_client_core::protocol::TaskUpdated) -> String {
         "Not verified: ",
         "Partly done: ",
         "Waiting for you: ",
+        "Answer: ",
         "Stopped. ",
         "Stopped before any action",
     ];
@@ -1214,6 +1215,7 @@ mod tests {
             ("Not verified: the digits are in", "Not verified: the digits are in"),
             ("Partly done: a. Not on screen: b.", "Partly done: a. Not on screen: b."),
             ("Waiting for you: which one?", "Waiting for you: which one?"),
+            ("Answer: I cannot do that.", "Answer: I cannot do that."),
             (
                 "Stopped. Last step sent: typed text",
                 "Stopped. Last step sent: typed text",
@@ -1231,7 +1233,12 @@ mod tests {
             let data = serde_json::json!({"task_id": 1, "state": "stopped", "title": "Search", "origin": "user",
                 "notes": if note.is_empty() { vec![] } else { vec!["expect: b", note] }});
             let end = BrainEvent::TaskUpdated(serde_json::from_value(data).unwrap());
-            assert!(matches!(describe(&end), Some(ToUi::Line(s)) if s == line && tone(&s) == Tone::Bad));
+            let tone_of = if line.starts_with("Answer: ") {
+                Tone::Plain
+            } else {
+                Tone::Bad
+            };
+            assert!(matches!(describe(&end), Some(ToUi::Line(s)) if s == line && tone(&s) == tone_of));
         }
         let err = |code: &str| {
             describe(&BrainEvent::Error(ErrorEvent {

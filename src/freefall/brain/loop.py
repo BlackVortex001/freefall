@@ -622,13 +622,25 @@ class Brain:
         self.interrupted.set()
         self._log("interrupt", reason=reason)
 
-    def correct(self, text: str) -> None:
+    def correct(self, text: str, heard: bool = False) -> None:
         """The user changed the running task. The request itself grows, so the
-        risk check and the done check judge the corrected task too."""
-        self.task = f"{self.task} (the user then corrected this while it ran: {text})"
+        risk check and the done check judge the corrected task too. `heard`: an
+        open microphone caught it, so it may not be meant for Freefall."""
+        if heard:
+            self.task = f"{self.task} (then heard while it ran, no part of the task if said to someone else: {text})"
+        else:
+            self.task = f"{self.task} (the user then corrected this while it ran: {text})"
         # What was expected, tried and typed belongs to the request before.
         self._expected, self._judged, self._done_refused = [], {}, 0
         self._typed.clear()
+        if heard:
+            self.feedback.append(
+                f"The microphone heard this while you worked: {text!r}. If it can be about the task, or asks for "
+                "something on this computer, it wins over the original request where they differ: keep the finished "
+                "work that still fits and change only what follows. If it is clearly said to someone else, or a "
+                "fragment that asks for nothing, ignore it and go on with the task; do not ask about it."
+            )
+            return
         self.feedback.append(
             f"The user corrected the task: {text!r}. It wins over the original request where they differ. "
             "Keep the finished work that still fits and change only what follows."
