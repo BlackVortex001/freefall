@@ -411,7 +411,7 @@ const TABLE: &[(&str, &str)] = &[
         "La voix pour ce PC n'a pas été téléchargée. Réessayez.",
     ),
     (
-        "LocalSpeechError: The voice for this PC did not load in two minutes. Restart Freefall and try again.",
+        "The voice for this PC did not load in two minutes. Restart Freefall and try again.",
         "La voix pour ce PC ne s'est pas chargée en deux minutes. Relancez Freefall et réessayez.",
     ),
     (
@@ -740,6 +740,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Stopped: {}", "Arrêté : {t}"),
     ("Update: {}", "Mise à jour : {t}"),
     ("Error: {}", "Erreur : {t}"),
+    ("LocalSpeechError: {}", "{t}"), // why Live did not start
     ("Open {}", "Ouvrir {}"),
     ("mic on · {}", "micro ouvert · {t}"),
     ("mic off · {}", "micro coupé · {t}"),
@@ -773,6 +774,10 @@ mod tests {
                 "Arrêté. Dernière étape envoyée : texte saisi",
             ),
             ("Error: No speech heard", "Erreur : Aucune parole entendue"),
+            (
+                "LocalSpeechError: The voice for this PC did not load in two minutes. Restart Freefall and try again.",
+                "La voix pour ce PC ne s'est pas chargée en deux minutes. Relancez Freefall et réessayez.",
+            ),
             ("mic on · Esc twice stops", "micro ouvert · Échap deux fois arrête"),
             ("mic off · $0.12", "micro coupé · $0.12"),
             ("Open https://a.b/?x={t}&y={}", "Ouvrir https://a.b/?x={t}&y={}"),
@@ -830,7 +835,8 @@ mod tests {
             joined.push_str(line);
         }
         // Pieces the code puts together only when it says them.
-        const JOINED_WHEN_SAID: [&str; 10] = [
+        const JOINED_WHEN_SAID: [&str; 11] = [
+            "LocalSpeechError: ",
             ". Could not be checked: ",
             "Live: act: ",
             "Live: find: ",
