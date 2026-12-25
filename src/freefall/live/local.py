@@ -21,6 +21,7 @@ from .base import LiveEvent
 RATE = 24_000
 # Nothing here can tell that a sentence goes on: wait longer than a voice model.
 SILENCE_MS = 800
+LOAD_S = 120  # for the model: an antivirus may read its 650 MB first
 # A click or a key is shorter than a word, and a sound holds the running task.
 SOUND_MS = 180
 
@@ -48,7 +49,13 @@ class LocalVoiceBackend:
     async def connect(self, system: str, tools: Sequence[ToolSpec]) -> None:
         if why := local_speech.problem(self.model):
             raise local_speech.LocalSpeechError(why)
-        await self.ears.warm()
+        try:
+            async with asyncio.timeout(LOAD_S):
+                await self.ears.warm()
+        except TimeoutError:
+            raise local_speech.LocalSpeechError(
+                "The voice for this PC did not load in two minutes. Restart Freefall and try again."
+            ) from None
         self.writer = asyncio.create_task(self._write())
 
     async def send_audio(self, pcm: bytes, rate: int) -> None:

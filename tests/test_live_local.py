@@ -175,3 +175,14 @@ def test_a_slow_voice_model_does_not_keep_the_session_from_reading(monkeypatch):
         assert not s.live_steps and did.count("on") == 1
 
     play(run())
+
+
+def test_a_voice_that_never_loads_is_said(monkeypatch):
+    async def run():
+        room = Room(monkeypatch)
+        monkeypatch.setattr("freefall.live.local.LOAD_S", 0.01)
+        room.backend.ears.warm = asyncio.Event().wait
+        with pytest.raises(local_speech.LocalSpeechError, match="did not load"):
+            await room.backend.connect("", [])
+
+    play(run())

@@ -411,6 +411,10 @@ const TABLE: &[(&str, &str)] = &[
         "La voix pour ce PC n'a pas été téléchargée. Réessayez.",
     ),
     (
+        "LocalSpeechError: The voice for this PC did not load in two minutes. Restart Freefall and try again.",
+        "La voix pour ce PC ne s'est pas chargée en deux minutes. Relancez Freefall et réessayez.",
+    ),
+    (
         "The speech model's site refused the download (HTTP {}). Try again later, or update Freefall.",
         "Le site du modèle de voix a refusé le téléchargement (HTTP {}). Réessayez plus tard, ou mettez Freefall à jour.",
     ),

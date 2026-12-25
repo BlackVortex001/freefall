@@ -98,6 +98,19 @@ jobs:
         run: |
           python -m pip install --quiet -e ".[local-stt]" pytest==9.2.0
           python -m pytest -q -p no:cacheprovider tests/test_local_speech.py -k "stdin or own"
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.Speech
+          $wav = Join-Path $env:RUNNER_TEMP "sentence.wav"
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000, "Sixteen", "Mono")
+          $voice.SetOutputToWaveFile($wav, $format)
+          $voice.Speak("Please open the calculator.")
+          $voice.Dispose()
+          $env:FREEFALL_MODELS_DIR = Join-Path $env:RUNNER_TEMP "models"
+          python scripts/ci/real_speech.py $wav calculator
+          if ($LASTEXITCODE -ne 0) { throw "the voice for this PC does not work (see above)" }
   # The real capture, UI Automation and hooks on a desktop, as ci.yml does.
   # The MSI waits for it.
   e2e:
