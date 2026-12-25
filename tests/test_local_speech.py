@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from pathlib import Path
 
@@ -260,30 +261,37 @@ if __name__ == "__main__":
     "step",
     ["local_speech._new_pool().submit(int, '5').result()", "__import__('onnxruntime')", "__import__('numpy')"],
 )
-def test_the_model_can_start_while_the_brain_watches_its_stdin(step):
-    """The app holds the brain's stdin open. On Windows whoever only looks at
-    that pipe during the blocked read waits too: a new process, or a DLL's start."""
+def test_the_model_can_start_while_the_brain_watches_its_stdin(step, tmp_path):
+    """The app holds the brain's stdin open. On Windows whoever only looked at
+    that pipe during the blocked read waited too: a new process, or a DLL's
+    start. Live with the voice for this PC then never began (0.3.72, 0.3.73)."""
     if "import" in step and importlib.util.find_spec(step.split("'")[1]) is None:
         pytest.skip("the local-stt extra is not installed")
     brain = f"""
-import faulthandler, os, sys, time
+import os, time
 from freefall.audio import local_speech
 from freefall.cli import exit_with_app
 if __name__ == "__main__":
     exit_with_app()
     time.sleep(0.5)
-    faulthandler.dump_traceback_later(20, exit=True)
     {step}
     print("started", flush=True)
-    os._exit(0)
+    time.sleep(60)
 """
-    with subprocess.Popen(
-        [sys.executable, "-c", brain],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-    ) as p:
-        out = p.stdout.readline()
-        said = out if out == "started\n" else out + p.stdout.read()
-    assert said == "started\n"
+    out = tmp_path / "out.txt"
+    with (
+        out.open("w") as to,
+        subprocess.Popen([sys.executable, "-c", brain], stdin=subprocess.PIPE, stdout=to, stderr=to) as p,
+    ):
+        end = time.monotonic() + 20
+        while "started" not in out.read_text() and p.poll() is None and time.monotonic() < end:
+            time.sleep(0.1)
+        said = out.read_text()
+        p.stdin.close()  # the app is gone: the brain still ends with it
+        try:
+            p.wait(5)
+            ended = True
+        except subprocess.TimeoutExpired:
+            p.kill()
+            ended = False
+    assert "started" in said and ended, said

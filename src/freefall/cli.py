@@ -1799,6 +1799,14 @@ def exit_with_app(stdin=None) -> None:
     # Not a buffered read: Python aborts at exit while another thread holds that
     # lock, so a command that ended well (a ChatGPT sign-in) looked failed.
     fd = (stdin or sys.stdin).fileno()
+    if stdin is None and sys.platform == "win32":
+        # There a blocked read holds the pipe: whoever only asks what stdin is
+        # waits for it, as each new Python process and the start of ONNX
+        # Runtime's DLL do. So nobody else finds the pipe as stdin.
+        pipe, nothing = os.dup(fd), os.open(os.devnull, os.O_RDONLY)
+        os.dup2(nothing, fd)
+        os.close(nothing)
+        fd = pipe
 
     def watch():
         try:
