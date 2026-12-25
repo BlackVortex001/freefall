@@ -88,6 +88,11 @@ def admits(text: str) -> bool:
     return bool(said) and all(FAILS.search(p) for p in said) and not claims(text)
 
 
+# How often the model is sent back to a request the screen shows unfinished, and
+# how long it has to answer before the person is told.
+PUSHES, PUSH_WAIT_S = 2, 15.0
+
+
 @dataclass
 class Request:
     """What the person asked, and what was done for it since."""
@@ -98,6 +103,7 @@ class Request:
     acts: int = 0
     blocked: bool = False  # the last act did not run whole
     asked: bool = False  # the model asked them something
+    pushed: int = 0  # how often the model was sent back to it
     verdict: str = ""  # done | partial | unverified | blocked | stopped
     before: Request | None = None  # the one a noise may have cut in two
 
@@ -244,14 +250,44 @@ class Announcer:
         result = await self._look(r)
         if r is not self.request or r.acts != acts or r.verdict:
             return  # it acted again meanwhile, or was stopped
-        r.verdict = result.status
         a._say(f"verdict: {result.status} in {(time.monotonic() - began) * 1000:.0f} ms")
+        if await self._push(r, result):
+            await asyncio.sleep(PUSH_WAIT_S)  # its next reply ends this wait
+            if (
+                r is not self.request
+                or r.acts != acts
+                or r.verdict
+                or any(not t.done() for t in a._tool_tasks.values())
+            ):
+                return
+        r.verdict = result.status
         if result.status != "done":
             await self._tell(result)
         elif text or reply.audio:
             await self._release(reply)
         else:
             await a.s.emit("say", text=f"Done: {result.summary}"[:300])
+
+    async def _push(self, r: Request, result: RunResult) -> bool:
+        """Send the model back to work: it answered while the screen still
+        lacks a result (a page opened, its first video never clicked)."""
+        a = self.a
+        if a.duplex or a.heard_stop or a.open or a.turn > r.turn or r.pushed >= PUSHES or self.verifier is None:
+            return False
+        if r.effects and not result.missing:
+            return False  # could not tell: doing it again could do it twice
+        r.pushed += 1
+        lacks = f"The screen does not show yet: {'; '.join(result.missing)}" if r.effects else "You named no result"
+        try:
+            await a.backend.send_text(
+                f"[Freefall note] {lacks}. The user heard nothing from you. Look at the newest frame and go on now "
+                "with act: only the steps still missing, another way if the last one changed nothing; never repeat "
+                "what worked. If you cannot, say in a few words what did not work."
+            )
+        except Exception as exc:
+            a.metrics.errors.append(f"push: {type(exc).__name__}")
+            return False
+        return True
 
     async def _look(self, r: Request) -> RunResult:
         """Ask the checker about the screen the last act left, within VERIFY_S."""

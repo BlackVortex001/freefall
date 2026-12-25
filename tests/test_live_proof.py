@@ -23,6 +23,7 @@ class Desk:
 
     def __init__(self, monkeypatch, eyes, *, frames=True):
         monkeypatch.setattr("freefall.live.proof.VERIFY_S", 0.6)
+        monkeypatch.setattr("freefall.live.proof.PUSH_WAIT_S", 0.0)  # a model that stays silent
         monkeypatch.setattr("freefall.live.agent.SETTLE_S", 0.0)
         self.s, _ = local_session()
         self.s.platform, self.s.mode, self.s.local = "windows", "drive", False
@@ -132,6 +133,46 @@ def test_without_a_proof_it_is_not_verified(monkeypatch, why):
         await d.end()
         assert time.monotonic() - began < 2
         assert not d.heard and len(d.shown) == 1 and d.shown[0].startswith("Not verified: mets la somme")
+
+    play(run())
+
+
+@pytest.mark.parametrize("plays", [True, False])
+def test_a_song_that_only_got_searched_is_gone_on_with(monkeypatch, plays):
+    """Seen with 0.3.66: the results showed, no video was clicked, and it ended there."""
+    song = "the first video plays"
+
+    async def run():
+        d = Desk(monkeypatch, Eyes(*[NO] * (1 if plays else 8), YES))
+        monkeypatch.setattr("freefall.live.proof.PUSH_WAIT_S", 5.0)
+        told = []
+
+        async def send_text(text):
+            told.append(text)
+
+        d.a.backend.send_text = send_text
+
+        async def until(n):
+            while len(told) < n:
+                await asyncio.sleep(0.01)
+
+        await d.person("lance une chanson")
+        await d.act(song, line='open "https://www.youtube.com/results?search_query=song"')
+        await d.reply("Voilà la chanson.")
+        await until(1)
+        assert song in told[0] and not d.heard and not d.shown
+        await d.act(song, line="press tab")
+        await d.reply("La chanson est lancée.")
+        if plays:
+            await d.end()
+            assert len(told) == 1 and d.shown == ["La chanson est lancée."] and d.heard == [VOICE]
+            return
+        await until(2)
+        await d.act(song, line="press return")
+        await d.reply("La chanson est lancée.")
+        await d.end()
+        assert len(told) == 2 and not d.heard and len(d.shown) == 1
+        assert d.shown[0].startswith("Not verified: lance une chanson")
 
     play(run())
 

@@ -122,8 +122,10 @@ def live_prompt(
     if proof:
         parts.append(
             "In every act, write in expect each result of the user's request that its lines bring about, as the screen "
-            "will show it. Freefall checks them after your last act: your reply is heard only once all of them show, "
-            "so announce nothing before, not with say either. If something did not work, say only that."
+            "will show it once the whole request is done; for a step on the way (a search page, a menu), expect is []. "
+            "Freefall checks them after your last act: your reply is heard only once all of them show, "
+            "so announce nothing before, not with say either. If something did not work, say only that. "
+            "Do not reply between two steps: go on with act until the last one ran."
         )
     if dry_run:
         parts.append(
@@ -234,8 +236,9 @@ EXPECTING = replace(
             "expect": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "What the screen will show once these lines worked, one visible result per item "
-                '("A4 shows 60, the sum of A1 to A3"), at most 5 for the whole request.',
+                "description": "What these lines bring about that the screen still shows at the end of the whole "
+                'request, one visible result per item ("A4 shows 60, the sum of A1 to A3"), at most 5 for the '
+                "whole request; [] for a step on the way.",
             },
         },
         "required": ["lines", "expect"],
