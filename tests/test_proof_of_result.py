@@ -165,6 +165,19 @@ def test_a_late_page_is_looked_at_once_more(monkeypatch):
     assert len(rig.prompts) == 1 and eyes.seen[0] < eyes.seen[1]
 
 
+def test_a_slow_model_gets_the_time_of_its_second_look(monkeypatch):
+    """Seen with 0.3.68: looks of 2 to 5 s, the second one cut, "Not verified"."""
+
+    class Slow(Eyes):
+        async def decide(self, *a, **k):
+            await asyncio.sleep(0.7)
+            return await super().decide(*a, **k)
+
+    monkeypatch.setattr("freefall.brain.loop.VERIFY_S", 1.0)
+    rig = rig_with(monkeypatch, [SHOWN + 'click 12 20\ndone "the results show"\n'], Slow(UNSURE, YES))
+    assert run(rig)["state"] == "done"
+
+
 def test_an_old_picture_proves_nothing(monkeypatch):
     eyes = Eyes(YES)
     rig = rig_with(monkeypatch, [SHOWN + 'click 12 20\ndone "clicked"\n'], eyes)

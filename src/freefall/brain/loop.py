@@ -338,7 +338,8 @@ MAX_EXPECTED = 5
 SELECTS = [{"control", "a"}, {"control", "l"}, {"cmd", "a"}, {"cmd", "l"}]
 # A result is on screen, or is not; between the two nobody can tell.
 SEEN_NO, SEEN_YES = 0.4, 0.6
-VERIFY_S = 5.0  # one check of a done, its second look included
+VERIFY_S = 5.0  # one check of a done: the wait for a picture, then its looks
+LOOK_S = 8.0  # what one look may take: a model needs 2 to 5 s, and a look cut short says nothing
 
 
 @dataclass
@@ -2458,12 +2459,12 @@ class Brain:
             self._unproven = "no new picture of the screen came after the last action"
             return None
         frame = self.ring.newest()
-        p = await self._look(summary, frame, end - loop.time())
+        p = await self._look(summary, frame)
         if self._unproven or (p is not None and p < self.cfg.done_threshold):
             # The page may be slow: one more look, once the screen changed.
             seq = frame.seq
             if await self.ring.wait_for(lambda f: f.changed and f.seq > seq, max(0.0, end - loop.time())):
-                p = await self._look(summary, self.ring.newest(), max(0.5, end - loop.time()))
+                p = await self._look(summary, self.ring.newest())
         return p
 
     async def unseen(self, request: str) -> RunResult | None:
@@ -2488,7 +2489,7 @@ class Brain:
             return frame is not None
         return shows_after(frame, self._last_dispatch_t, self._last_dispatch_client_t)
 
-    async def _look(self, summary: str, frame: Frame, seconds: float = 8.0) -> float | None:
+    async def _look(self, summary: str, frame: Frame) -> float | None:
         """How surely `frame` shows the task done: the lowest of its expected
         results that it does not show, None when nobody can tell."""
         self._judged, self._unproven = {}, ""
@@ -2498,7 +2499,7 @@ class Brain:
             text=f"Task: {self.task}\nExpected effect: {summary}" + await self._app_state(frame),
             images=[frame],
             decider=self.verifier,
-            seconds=seconds,
+            seconds=LOOK_S,
         )
         if not answers or any(a.probability is None for a in answers):
             return None

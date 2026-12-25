@@ -16,7 +16,7 @@ import time
 import typing
 from dataclasses import dataclass, field
 
-from ..brain.loop import MAX_EXPECTED, SEEN_NO, SEEN_YES, VERIFY_S, RunResult
+from ..brain.loop import LOOK_S, MAX_EXPECTED, SEEN_NO, SEEN_YES, VERIFY_S, RunResult
 from ..brain.prompt import plain_note
 from ..capture.ring import shows_after
 from ..decide.base import Decider, result_shown, step_done
@@ -293,7 +293,7 @@ class Announcer:
         return True
 
     async def _look(self, r: Request) -> RunResult:
-        """Ask the checker about the screen the last act left, within VERIFY_S."""
+        """Ask the checker about the screen the last act left, a picture that comes within VERIFY_S."""
         a, s = self.a, self.a.s
         end = time.monotonic() + VERIFY_S
         while r.turn in a.open and time.monotonic() < end:
@@ -321,7 +321,7 @@ class Announcer:
             if frame is None or a.frame_held(newest):
                 break
             frame, seq = newest, newest.seq
-            result = await self._ask(words, effects, frame, end - time.monotonic()) or result
+            result = await self._ask(words, effects, frame) or result
             if result.status == "done":
                 break
         result.summary = nobody.summary
@@ -330,12 +330,12 @@ class Announcer:
             result.status = "partial"
         return result
 
-    async def _ask(self, words, effects, frame, seconds) -> RunResult | None:
+    async def _ask(self, words, effects, frame) -> RunResult | None:
         names = {f"result_{i}": what for i, what in enumerate(effects)}
         questions = [step_done(), *(result_shown(n, what) for n, what in names.items())]
         text = f"Task: {' / '.join(words)}\nExpected effect: {'; '.join(effects)}"
         try:
-            async with asyncio.timeout(max(0.0, seconds)):
+            async with asyncio.timeout(LOOK_S):
                 answers = await self.verifier.decide(questions, text=text, images=[frame])
         except Exception as exc:
             self.a.metrics.errors.append(f"verdict: {type(exc).__name__}")

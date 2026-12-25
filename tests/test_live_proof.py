@@ -23,6 +23,7 @@ class Desk:
 
     def __init__(self, monkeypatch, eyes, *, frames=True):
         monkeypatch.setattr("freefall.live.proof.VERIFY_S", 0.6)
+        monkeypatch.setattr("freefall.live.proof.LOOK_S", 0.6)
         monkeypatch.setattr("freefall.live.proof.PUSH_WAIT_S", 0.0)  # a model that stays silent
         monkeypatch.setattr("freefall.live.agent.SETTLE_S", 0.0)
         self.s, _ = local_session()
