@@ -493,7 +493,9 @@ class LiveAgent:
         tools = [t for t in TOOLS if t.name != "check" or can_check(self.decider)]
         if self.proof:
             tools = [EXPECTING if t.name == "act" else t for t in tools]
+        began = time.monotonic()
         await self.backend.connect(self.prompt, tools)
+        self._say(f"connected in {(time.monotonic() - began) * 1000:.0f} ms")
         self.metrics.started_t = self.s.clock.now()
         self.loops = [
             asyncio.create_task(self._events()),

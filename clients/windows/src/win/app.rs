@@ -637,12 +637,17 @@ fn worker(
                 }
             }
             Some(ToWorker::Live(Some(left))) => {
+                let asked = Instant::now();
                 let started = match start(&mut client, &mut brain, &mut bound) {
                     Some(e) => Err(e),
                     None => client
                         .as_mut()
                         .map_or(Ok(()), |c| c.capture_once().and_then(|_| c.live_start(app::LIVE_MODEL))),
                 };
+                journal::note(
+                    "app",
+                    &format!("brain ready for Live in {} ms", asked.elapsed().as_millis()),
+                );
                 match started {
                     Ok(()) => {
                         starts.asked();
@@ -895,6 +900,8 @@ fn speaker(rx: Receiver<Option<String>>) {
 /// (a Bluetooth headset can take seconds to give it).
 fn record(stop: Arc<AtomicBool>, on: impl FnOnce(), mut sink: impl FnMut(Vec<u8>)) -> Result<(), String> {
     let e = |what: &'static str| move |err: windows::core::Error| format!("microphone: {what}: {err}");
+    let mut step = Instant::now();
+    let mut took = move || std::mem::replace(&mut step, Instant::now()).elapsed().as_millis();
     // SAFETY: COM calls on this thread's apartment; buffers are read only
     // between GetBuffer and ReleaseBuffer.
     unsafe {
@@ -904,6 +911,7 @@ fn record(stop: Arc<AtomicBool>, on: impl FnOnce(), mut sink: impl FnMut(Vec<u8>
         let device = devices
             .GetDefaultAudioEndpoint(eCapture, eConsole)
             .map_err(e("no microphone"))?;
+        let found = took();
         let client: IAudioClient = device.Activate(CLSCTX_ALL, None).map_err(e("activate"))?;
         let format = WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_PCM as u16,
@@ -925,10 +933,16 @@ fn record(stop: Arc<AtomicBool>, on: impl FnOnce(), mut sink: impl FnMut(Vec<u8>
             )
             .map_err(e("format"))?;
         let capture: IAudioCaptureClient = client.GetService().map_err(e("capture"))?;
+        let opened = took();
         if stop.load(Ordering::Relaxed) {
             return Ok(()); // ended while Windows got the microphone ready
         }
         client.Start().map_err(e("start"))?;
+        let started = took();
+        journal::note(
+            "voice",
+            &format!("microphone: found in {found} ms, opened in {opened} ms, started in {started} ms"),
+        );
         let mut on = Some(on);
         while !stop.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
@@ -948,6 +962,7 @@ fn record(stop: Arc<AtomicBool>, on: impl FnOnce(), mut sink: impl FnMut(Vec<u8>
             }
             if !heard.is_empty() {
                 if let Some(on) = on.take() {
+                    journal::note("voice", &format!("microphone: first sound after {} ms", took()));
                     on();
                 }
                 sink(heard);
