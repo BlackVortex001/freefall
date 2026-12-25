@@ -70,6 +70,17 @@ pub fn chatgpt_command(python: &Path, action: &str) -> Command {
     cmd
 }
 
+/// `freefall speech-model install <spec>`. It ends when its stdin closes.
+pub fn speech_install_command(python: &Path, spec: &str) -> Command {
+    let mut cmd = Command::new(python);
+    cmd.args(["-I", "-B", "-m", "freefall.cli", "speech-model", "install", spec])
+        .env("FREEFALL_EXIT_WITH_APP", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    cmd
+}
+
 /// `freefall update check`, or `download` into `to`, with the bundled Python,
 /// for the installed `version`.
 /// The test feed is for the tests of that code: never for an installer.

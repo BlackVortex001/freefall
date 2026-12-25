@@ -334,7 +334,7 @@ def test_ci_and_release_install_check_and_remove_the_msi():
         "-notin @(0, 3010, 1641)",
         "still lists Freefall after uninstall",
         "is still there after uninstall",
-        "import freefall.cli, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
+        "import freefall.cli, onnxruntime, onnx_asr, pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities",
     ):
         assert needle in CHECK, needle
 

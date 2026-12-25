@@ -278,7 +278,10 @@ impl Pill {
             Phase::Confirm => ("", mic),
             Phase::Live => {
                 let (words, usd) = self.live.as_ref().map_or(("", 0.0), |(w, u, _)| (w.as_str(), *u));
-                return (cut(words, MAX_CHARS), tr(&format!("{mic} · ${usd:.2}")).into());
+                let cost = format!("{mic} · ${usd:.2}");
+                let free = format!("{mic} · Esc twice stops");
+                let line = if usd > 0.0 { cost } else { free };
+                return (cut(words, MAX_CHARS), tr(&line).into());
             }
             Phase::Listening { .. } if self.opening => ("Wait: opening the microphone…", ""),
             Phase::Listening { click: false } => ("Listening…", "let go of the keys to send"),

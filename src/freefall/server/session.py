@@ -1652,6 +1652,7 @@ class Session:
 
     async def live_start(self, provider=None, speak=False):
         from ..live import (
+            LOCAL_LIVE,
             LiveAgent,
             ProviderGrounder,
             Resolver,
@@ -1678,7 +1679,7 @@ class Session:
                 log(f"refused live.start: {log_code(exc)}")
                 await self.emit("live.state", on=False, provider=redact(provider[:256]), error=str(exc))
                 raise LiveStartError(str(exc)) from None
-        if voice_stays_local(cfg) and split_spec(spec)[0] != "fake":
+        if voice_stays_local(cfg) and split_spec(spec)[0] not in LOCAL_LIVE:
             # Live streams the microphone to its model; "voice stays on this
             # Mac" (stt = whisper-local) rules that out, so refuse in code.
             # A speech model the brain runs itself does too, with that switch
@@ -1721,7 +1722,7 @@ class Session:
                 elements = self.elements if self.target_app and not self.local else None
                 resolver = Resolver(ax, grounder, self.ring.newest, chooser=decider, elements=elements, ring=self.ring)
                 # The Windows app: Live talks, the planner of typed tasks works.
-                delegates = self.platform == "windows" and not self.local
+                delegates = (self.platform == "windows" and not self.local) or split_spec(candidate)[0] == "local-voice"
                 if delegates:
                     prompt = voice_prompt(language=language_name(cfg.stt_language), dry_run=self.mode == "dry-run")
                 else:

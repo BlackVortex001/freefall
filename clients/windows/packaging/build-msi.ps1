@@ -233,11 +233,33 @@ foreach ($Scripts in @((Join-Path $SitePackages "bin"), (Join-Path $PyDir "Scrip
 Get-ChildItem -LiteralPath $PyDir -Recurse -Directory -Filter "__pycache__" | Remove-Item -Recurse -Force
 & $Python -I -B -m compileall -f -q -j 0 --invalidation-mode unchecked-hash -s $PyDir -p "brain\python" (Join-Path $PyDir "Lib")
 if ($LASTEXITCODE -ne 0) { throw "compileall failed" }
+# onnxruntime needs two Visual C++ runtime DLLs that python.org does not ship
+# and a PC may not have: they go next to python.exe, from this machine's Visual
+# Studio, signed by Microsoft.
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+$Crt = @(& $VsWhere -products * -property installationPath |
+  ForEach-Object { Get-Item -Path (Join-Path $_ "VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT\msvcp140.dll") -ErrorAction SilentlyContinue } |
+  Where-Object { Test-Path -LiteralPath (Join-Path $_.DirectoryName "msvcp140_1.dll") } |
+  Sort-Object { [version] $_.VersionInfo.FileVersionRaw })
+if ($Crt.Count -eq 0) { throw "no Visual Studio here has msvcp140.dll and msvcp140_1.dll to redistribute" }
+foreach ($Name in @("msvcp140.dll", "msvcp140_1.dll")) {
+  $Dll = Join-Path $Crt[-1].DirectoryName $Name
+  $Sig = Get-AuthenticodeSignature -LiteralPath $Dll
+  $Cert = $Sig.SignerCertificate
+  $Org = if ($Cert) { $Cert.Subject } else { "" }
+  if ($Sig.Status -ne "Valid" -or $Org -cnotmatch "(^|, )O=Microsoft Corporation(,|$)") {
+    throw "unexpected signature on ${Name}: status $($Sig.Status), signer '$Org'"
+  }
+  Copy-Item -LiteralPath $Dll -Destination $PyDir
+  Write-Host "$Name $($Crt[-1].VersionInfo.FileVersion)"
+}
 & $Python -I -B -c "import freefall, sys; print('brain', freefall.__name__, sys.version)"
 if ($LASTEXITCODE -ne 0) { throw "the bundled brain does not import" }
 # What mcp needs of the pruned pywin32 (Job Objects for stdio child processes).
 & $Python -I -B -c "import pywintypes, win32api, win32con, win32job, mcp.os.win32.utilities; print('pywin32 ok')"
 if ($LASTEXITCODE -ne 0) { throw "pywin32 as pruned does not import" }
+& $Python -I -B -c "import numpy, onnxruntime, onnx_asr; print('speech ok', onnxruntime.__version__)"
+if ($LASTEXITCODE -ne 0) { throw "the speech engine does not import" }
 # The launchers: freefall.cmd (the Start menu entry) starts the brain through
 # freefall-brain.cmd and asks for tasks; bin\freefall-brain.cmd runs that one
 # from PATH, which holds only bin\ (public #1105). cmd.exe runs them, so no

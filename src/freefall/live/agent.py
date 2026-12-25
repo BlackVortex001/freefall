@@ -431,6 +431,7 @@ class LiveAgent:
     # The Windows app announces nothing before it is checked.
     proof: Announcer | None = None
     delegates = False
+    own_words = False  # its tasks are what the user said, word for word
 
     page_t: float | None = None  # a page was opened then, and nothing aimed at it yet
 
@@ -457,6 +458,7 @@ class LiveAgent:
         # screen goes to this model, which would bill it on every reply.
         self.delegates = delegates
         self.backend = backend
+        self.own_words = getattr(backend, "own_words", False) is True
         self.resolver = resolver
         self.decider = decider
         self.crop_below = crop_below
@@ -554,7 +556,8 @@ class LiveAgent:
             )
             model = self.backend.model
             known = model in PRICES or model in PER_MINUTE
-            spend.live(self.backend.name, m.usage.total(), self.cost() - self._stt_cost() if known else None)
+            if not self.own_words:  # else no model was asked
+                spend.live(self.backend.name, m.usage.total(), self.cost() - self._stt_cost() if known else None)
             if heard_by := getattr(self.backend, "transcribe", None):
                 spend.speech(f"{self.backend.name.partition(':')[0]}:{heard_by}", m.audio_s)
         self.closed = True
@@ -1316,12 +1319,16 @@ class LiveAgent:
         if op == "delegate":
             if not text.strip():
                 return {"ok": False, "error": "delegate needs text"}
+            if self.own_words and self._job_runs() and s.steerable():
+                self.held_job = False
+                await s.correct(text)
+                return {"ok": True}
             if s.paused:
                 return {"ok": False, "error": "a job is on hold: correct or resume it, or stop it first"}
             CALL.set(None)  # the job outlives this call: what they say next holds it, never voids it
             try:
                 # The live model wrote this text: never a user task for memory.
-                t = await s.start(saved.find(text) or text, user=False)
+                t = await s.start(saved.find(text) or text, user=self.own_words)
             except ValueError as exc:
                 return {"ok": False, "error": str(exc)}
             if self.proof:

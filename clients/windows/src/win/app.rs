@@ -32,7 +32,9 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator,
     MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eCapture, eConsole,
 };
-use windows::Win32::Media::Speech::{ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SpVoice};
+use windows::Win32::Media::Speech::{
+    ISpVoice, SPF_ASYNC, SPF_IS_NOT_XML, SPF_PURGEBEFORESPEAK, SPRS_DONE, SPVOICESTATUS, SpVoice,
+};
 use windows::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredFree, CredReadW, CredWriteW,
 };
@@ -97,7 +99,6 @@ const ID_TALK: i32 = 114;
 const ID_SETTINGS: i32 = 115;
 const ID_BACK: i32 = 116;
 const ID_KEY_STATE: i32 = 117;
-const ID_VOICE: i32 = 118;
 const ID_LANGUAGE: i32 = 130;
 const ID_POINTER: i32 = 131;
 const ID_INSTRUCTIONS: i32 = 132;
@@ -111,6 +112,7 @@ const ID_TASKS: i32 = 139;
 const ID_UPDATE: i32 = 140;
 const ID_LOG: i32 = 141;
 const ID_LOOK: i32 = 142;
+const ID_LOCAL_VOICE: i32 = 143;
 /// The mode buttons, in the order of MODES.
 const ID_MODES: i32 = 120;
 const MODES: [Mode; 4] = [Mode::DryRun, Mode::Background, Mode::Guide, Mode::Drive];
@@ -167,6 +169,12 @@ struct Ui {
     plan: app::Plan,
     plan_busy: bool,
     plan_stdin: Option<std::process::ChildStdin>,
+    /// The download of the voice for this PC, while it runs (closing its
+    /// stdin cancels it); and it is ready, but a task still runs.
+    voice_stdin: Option<std::process::ChildStdin>,
+    voice_waits: bool,
+    /// The last download: news of an earlier, cancelled one is dropped.
+    voice_run: u32,
     talking: Option<Arc<AtomicBool>>,
     /// The same, once the keys are let go: it still records for `TAIL`.
     ending: Option<Arc<AtomicBool>>,
@@ -305,7 +313,11 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     ui(ToUi::Status("Connecting to the brain".into()));
-    let speech = read_key("OPENAI_API_KEY").is_some();
+    let speech = if settings.local_voice {
+        Some(app::LOCAL_SPEECH)
+    } else {
+        read_key("OPENAI_API_KEY").map(|_| app::SPEECH_MODEL)
+    };
     let ensured = brain::ensure_for(
         app::BRAIN_URL,
         &exe,
@@ -318,8 +330,8 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured
                     cmd.env(env, key);
                 }
             }
-            if speech {
-                cmd.arg("--stt").arg(app::SPEECH_MODEL);
+            if let Some(speech) = speech {
+                cmd.arg("--stt").arg(speech);
             }
             cmd.arg("--stt-language").arg(&settings.language);
             if let Some(tasks) = tasks_path() {
@@ -331,12 +343,16 @@ fn ensure_brain(settings: &Settings, ui: &dyn Fn(ToUi)) -> Result<brain::Ensured
     match &ensured.started {
         Some(started) => {
             started.notes().into_iter().for_each(|n| ui(ToUi::Note(n)));
-            if speech {
+            if speech == Some(app::SPEECH_MODEL) {
                 ui(ToUi::Note(format!(
                     "Push to talk: your voice goes to OpenAI ({}) while you hold the talk keys.",
                     app::SPEECH_MODEL
                 )));
             }
+        }
+        // It may send the sound of push to talk to OpenAI.
+        None if settings.local_voice => {
+            return Err("The voice on this PC works only with Freefall's own brain. Quit any other Freefall brain.".into());
         }
         None => ui(ToUi::Note(
             "brain not verified: this app did not start the brain. Quit any other Freefall brain to let the app start its own."
@@ -638,11 +654,16 @@ fn worker(
             }
             Some(ToWorker::Live(Some(left))) => {
                 let asked = Instant::now();
+                let model = if settings.local_voice {
+                    app::LOCAL_LIVE
+                } else {
+                    app::LIVE_MODEL
+                };
                 let started = match start(&mut client, &mut brain, &mut bound) {
                     Some(e) => Err(e),
                     None => client
                         .as_mut()
-                        .map_or(Ok(()), |c| c.capture_once().and_then(|_| c.live_start(app::LIVE_MODEL))),
+                        .map_or(Ok(()), |c| c.capture_once().and_then(|_| c.live_start(model))),
                 };
                 journal::note(
                     "app",
@@ -711,7 +732,9 @@ fn worker(
                 }
             }
             Some(ToWorker::Reconfigure(s)) => {
-                let restart = s.model != settings.model || s.language != settings.language;
+                let restart = s.model != settings.model
+                    || s.language != settings.language
+                    || s.local_voice != settings.local_voice;
                 settings = *s;
                 (client, live) = (None, None);
                 if std::mem::take(&mut active) {
@@ -875,6 +898,9 @@ fn worker(
 
 // ------------------------------------------------------------ spoken replies
 
+/// The Windows voice speaks, or its echo can still be in the room.
+static SPEAKING: AtomicBool = AtomicBool::new(false);
+
 /// Speak replies with the Windows voice (SAPI): on this computer, no network.
 /// Each reply is queued after the last; `None` stops at once.
 fn speaker(rx: Receiver<Option<String>>) {
@@ -884,9 +910,32 @@ fn speaker(rx: Receiver<Option<String>>) {
         let Ok(voice) = CoCreateInstance::<_, ISpVoice>(&SpVoice, None, CLSCTX_ALL) else {
             return;
         };
-        for msg in rx {
+        let mut last = Instant::now(); // that it was heard
+        loop {
+            let msg = if SPEAKING.load(Ordering::Relaxed) {
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        let mut now = SPVOICESTATUS::default();
+                        let known = voice.GetStatus(&mut now, std::ptr::null_mut()).is_ok();
+                        if known && now.dwRunningState != SPRS_DONE.0 as u32 {
+                            last = Instant::now();
+                        } else if last.elapsed() >= Duration::from_millis(400) {
+                            SPEAKING.store(false, Ordering::Relaxed);
+                        }
+                        continue;
+                    }
+                    other => other.ok(),
+                }
+            } else {
+                rx.recv().ok()
+            };
+            let Some(msg) = msg else { return };
             let _ = match msg {
-                Some(text) => voice.Speak(&HSTRING::from(text), (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32, None),
+                Some(text) => {
+                    last = Instant::now();
+                    SPEAKING.store(true, Ordering::Relaxed);
+                    voice.Speak(&HSTRING::from(text), (SPF_ASYNC.0 | SPF_IS_NOT_XML.0) as u32, None)
+                }
                 None => voice.Speak(PCWSTR::null(), (SPF_ASYNC.0 | SPF_PURGEBEFORESPEAK.0) as u32, None),
             };
         }
@@ -1069,19 +1118,50 @@ fn live_clicked(ui: &mut Ui) {
     if ui.talking.is_some() || ui.ending.as_ref().is_some_and(|f| Arc::strong_count(f) > 1) {
         return append_history(ui.main, app::STILL_TALKING);
     }
-    if read_key("OPENAI_API_KEY").is_none() {
+    if ui.voice_waits {
+        voice_ready(ui);
+    }
+    if ui.voice_stdin.is_some() {
+        return append_history(ui.main, "The voice for this PC is still downloading.");
+    }
+    let key = read_key("OPENAI_API_KEY").is_some();
+    if !ui.settings.local_voice && !(ui.settings.voice_asked && key) {
+        match message_box(ui.main, app::VOICE_OFFER, MB_YESNOCANCEL | MB_ICONQUESTION) {
+            IDYES => return get_voice(ui),
+            IDNO => {
+                ui.settings.voice_asked = true;
+                save_settings(&ui.settings);
+            }
+            _ => return,
+        }
+    }
+    let local = ui.settings.local_voice;
+    if !local && !key {
         return append_history(
             ui.main,
             "Live voice needs an OpenAI API key: a ChatGPT plan has no voice. Add the key in Settings.",
         );
     }
-    let left = ui.settings.live_left(&today());
+    // The limit is there for what OpenAI bills.
+    let left = if local {
+        Duration::from_secs(24 * 3600)
+    } else {
+        ui.settings.live_left(&today())
+    };
     if left < Duration::from_secs(10) {
         return append_history(ui.main, app::LIVE_DAY_OVER);
     }
     note_front(ui);
-    if message_box(ui.main, app::LIVE_CONSENT, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
+    if local && !disclosed(ui) {
         return;
+    }
+    let consent = if local { app::LOCAL_CONSENT } else { app::LIVE_CONSENT };
+    if !(local && ui.settings.voice_told) && message_box(ui.main, consent, MB_OKCANCEL | MB_ICONINFORMATION) != IDOK {
+        return;
+    }
+    if local && !ui.settings.voice_told {
+        ui.settings.voice_told = true;
+        save_settings(&ui.settings);
     }
     if ui.settings.mode != Mode::Drive || !ui.settings.private.is_empty() {
         append_history(ui.main, app::LIVE_CANNOT_OPEN);
@@ -1110,7 +1190,80 @@ fn live_began(ui: &mut Ui) {
         let _ = ui.worker.send(ToWorker::Live(None));
         return;
     }
-    ui.live_since.get_or_insert_with(Instant::now);
+    if !ui.settings.local_voice {
+        ui.live_since.get_or_insert_with(Instant::now);
+    }
+}
+
+/// Get the voice for this PC, in the background: ToUi::Voice says how far it is.
+fn get_voice(ui: &mut Ui) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if ui.voice_stdin.is_some() || ui.voice_waits {
+        return;
+    }
+    let Some(python) = std::env::current_exe().ok().and_then(|exe| brain::bundled_python(&exe)) else {
+        return append_history(ui.main, "The voice for this PC needs the installed Freefall.");
+    };
+    let child = brain::speech_install_command(&python, app::LOCAL_SPEECH)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn();
+    let mut child = match child {
+        Ok(child) => child,
+        Err(e) => {
+            return append_history(ui.main, &format!("The voice for this PC cannot be downloaded: {e}"));
+        }
+    };
+    ui.voice_stdin = child.stdin.take();
+    ui.voice_run += 1;
+    let run = ui.voice_run;
+    append_history(
+        ui.main,
+        "Downloading the voice for this PC (670 MB). You can go on meanwhile.",
+    );
+    let post = ui.post.clone();
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut end = Err("The voice for this PC was not downloaded. Try again.".to_string());
+        for line in std::io::BufReader::new(child.stdout.take().expect("piped"))
+            .lines()
+            .map_while(Result::ok)
+        {
+            match app::voice_news(&line) {
+                Some(Ok(p)) if p < 100 => post(ToUi::Voice(run, Ok(p))),
+                Some(done) => end = done,
+                None => {}
+            }
+        }
+        let _ = child.wait();
+        post(ToUi::Voice(run, end));
+    });
+}
+
+fn on_voice(ui: &mut Ui, run: u32, news: Result<u8, String>) {
+    if ui.voice_stdin.is_none() || run != ui.voice_run {
+        return; // cancelled
+    }
+    match news {
+        Ok(p) if p < 100 => return set_text(ui.main, ID_STATUS, &format!("Downloading the voice: {p} %")),
+        Ok(_) => voice_ready(ui),
+        Err(e) => append_history(ui.main, &e),
+    }
+    ui.voice_stdin = None;
+    set_text(ui.main, ID_STATUS, "Ready");
+}
+
+/// Use the voice for this PC from now on, or once nothing runs: a new voice
+/// ends the running task.
+fn voice_ready(ui: &mut Ui) {
+    ui.voice_waits = ui.pill.busy() || ui.pill.live().is_some() || ui.talking.is_some();
+    if ui.voice_waits {
+        return;
+    }
+    ui.settings.local_voice = true;
+    save_settings(&ui.settings);
+    let _ = ui.worker.send(ToWorker::Reconfigure(Box::new(ui.settings.clone())));
+    append_history(ui.main, "The voice for this PC is ready: press Live and speak.");
 }
 
 /// Open the microphone of Live, from the click that starts it: what is said
@@ -1122,6 +1275,7 @@ fn live_listen(ui: &mut Ui) {
     let stop = Arc::new(AtomicBool::new(false));
     let (flag, sink, report) = (stop.clone(), ui.worker.clone(), ui.post.clone());
     let (last, line) = (ui.live_recorder.take(), ui.live_line.clone());
+    let local = ui.settings.local_voice;
     ui.live_recorder = Some(std::thread::spawn(move || {
         if let Some(last) = last {
             let _ = last.join();
@@ -1132,7 +1286,10 @@ fn live_listen(ui: &mut Ui) {
         let _ = open.map(|l| l.mute(false));
         let mut sound = app::Sound::default();
         let mut early = app::Early::default();
-        let send = |pcm: Vec<u8>| {
+        let send = |mut pcm: Vec<u8>| {
+            if local && SPEAKING.load(Ordering::Relaxed) {
+                pcm.fill(0); // else Freefall would answer its own voice
+            }
             early.push(&pcm);
             // On its own line of code: the lock is free again before the send.
             let line = live_line(&line).clone();
@@ -1216,6 +1373,9 @@ fn live_ended(ui: &mut Ui, why: Option<String>) {
     ui.pill.set_live(false);
     if let Some(why) = why {
         append_history(ui.main, &why);
+    }
+    if ui.settings.local_voice {
+        return append_history(ui.main, "Live voice is off.");
     }
     append_history(
         ui.main,
@@ -1942,7 +2102,12 @@ fn build_main(h: HWND, talk_keys: &str) -> [Vec<HWND>; 2] {
         ID_UPDATE_CHECK,
     ));
     page.push(button("Check now", BS_OWNERDRAW, [270, 431, 104, 24], ID_LOOK));
-    page.push(label("", [26, 457, 348, 18], ID_VOICE));
+    page.push(button(
+        "Voice on this PC, free (off: OpenAI)",
+        BS_AUTOCHECKBOX,
+        [26, 454, 236, 22],
+        ID_LOCAL_VOICE,
+    ));
     page.push(label("Your instructions, for every task", [26, 482, 240, 18], 0));
     page.push(button("Copy the log", BS_OWNERDRAW, [270, 474, 104, 24], ID_LOG));
     let instructions = control(
@@ -2014,6 +2179,10 @@ fn show_page(ui: &mut Ui, settings: bool) {
             (ID_DRIVE, s.drive_allowed),
             (ID_SPEAK, s.speak),
             (ID_UPDATE_CHECK, s.update_check),
+            (
+                ID_LOCAL_VOICE,
+                s.local_voice || ui.voice_stdin.is_some() || ui.voice_waits,
+            ),
         ] {
             // SAFETY: a check box of ours.
             unsafe { SendMessageW(item(ui.main, id), BM_SETCHECK, Some(WPARAM(on as usize)), None) };
@@ -2033,15 +2202,6 @@ fn show_page(ui: &mut Ui, settings: bool) {
         }
         set_field(ui.main, ID_INSTRUCTIONS, &s.instructions.replace('\n', "\r\n"));
         show_key_state(ui, &s.model);
-        set_text(
-            ui.main,
-            ID_VOICE,
-            if read_key("OPENAI_API_KEY").is_some() {
-                "Push to talk sends your voice to OpenAI."
-            } else {
-                "Push to talk needs a saved OpenAI key."
-            },
-        );
     }
     // SAFETY: our own window and controls.
     unsafe {
@@ -2186,7 +2346,7 @@ fn on_plan(ui: &mut Ui, action: &str, result: Result<app::Plan, String>) {
             save_settings(&ui.settings);
             message_box(
                 ui.main,
-                "You're using your ChatGPT plan.\n\nEligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings.\n\nPush to talk is not part of the plan: it needs an OpenAI key.",
+                "You're using your ChatGPT plan.\n\nEligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings.\n\nVoice is not part of the plan: it needs an OpenAI key, or the voice on this PC (Settings).",
                 MB_OK | MB_ICONINFORMATION,
             );
         }
@@ -2339,6 +2499,14 @@ fn save_from_window(ui: &mut Ui) {
     }
     // SAFETY: a check box of ours.
     s.update_check = unsafe { SendMessageW(item(ui.main, ID_UPDATE_CHECK), BM_GETCHECK, None, None) }.0 == 1;
+    // SAFETY: a check box of ours.
+    let local = unsafe { SendMessageW(item(ui.main, ID_LOCAL_VOICE), BM_GETCHECK, None, None) }.0 == 1;
+    if local && !s.local_voice {
+        get_voice(ui); // used once it is here
+    } else if !local && (s.local_voice || ui.voice_stdin.is_some() || ui.voice_waits) {
+        (s.local_voice, s.voice_asked) = (false, true);
+        (ui.voice_stdin, ui.voice_waits) = (None, false); // ends a download
+    }
     if !drive && s.mode == Mode::Drive {
         s.mode = Mode::DryRun;
     }
@@ -3132,6 +3300,9 @@ fn glide_tick(ui: &mut Ui) {
 fn drain_worker(ui: &mut Ui) {
     while let Ok(m) = ui.from_worker.try_recv() {
         on_worker(ui, m);
+        if ui.voice_waits {
+            voice_ready(ui);
+        }
     }
 }
 
@@ -3154,8 +3325,14 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
         }
         ToUi::Say(text) => {
             append_said(ui.main, &text);
-            // Live would hear the reply and answer it.
-            if ui.settings.speak && ui.pill.live().is_none() {
+            // OpenAI's Live would hear the reply and answer it; the voice on
+            // this PC hears nothing meanwhile.
+            let live = ui.pill.live().is_some();
+            if if live {
+                ui.settings.local_voice
+            } else {
+                ui.settings.speak
+            } {
                 let _ = ui.voice.send(Some(text));
             }
         }
@@ -3172,6 +3349,7 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
             }
             show_point(ui, None, String::new());
         }
+        ToUi::Voice(run, news) => on_voice(ui, run, news),
         ToUi::Ink(ink) => draw_ink(ui, ink),
         ToUi::Held(_) => {}
         ToUi::Live(app::Live::On) => live_began(ui),
@@ -3392,7 +3570,7 @@ extern "system" fn main_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             } else {
                 look::BACK
             };
-            let hint = matches!(id, ID_HINT | ID_STATUS | ID_FOOT | ID_VOICE);
+            let hint = matches!(id, ID_HINT | ID_STATUS | ID_FOOT);
             // SAFETY: the device context Windows gave for the control.
             unsafe {
                 SetTextColor(dc, if hint { look::HINT } else { look::TEXT });
@@ -3801,6 +3979,9 @@ fn shots(dir: &std::path::Path) -> Result<(), String> {
         plan: Default::default(),
         plan_busy: false,
         plan_stdin: None,
+        voice_stdin: None,
+        voice_waits: false,
+        voice_run: 0,
         talking: None,
         ending: None,
         live_mic: None,
@@ -4097,6 +4278,9 @@ fn run_inner() -> Result<(), String> {
             plan: Default::default(),
             plan_busy: false,
             plan_stdin: None,
+            voice_stdin: None,
+            voice_waits: false,
+            voice_run: 0,
             talking: None,
             ending: None,
             live_mic: None,

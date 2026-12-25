@@ -89,6 +89,9 @@ pub enum ToUi {
     Finished(String),
     /// The daily check, or the download, ended: a newer version, if any.
     Update(Result<Option<Update>, String>),
+    /// News of the voice for this PC: percent downloaded (100: it is ready),
+    /// or why it failed; and which download.
+    Voice(u32, Result<u8, String>),
     /// `freefall chatgpt <action>` ended: the sign-in now, or why it failed.
     Plan(&'static str, Result<Plan, String>),
 }
@@ -110,6 +113,32 @@ pub enum Live {
 
 /// The Live voice model. It needs an OpenAI key: a ChatGPT plan has no voice.
 pub const LIVE_MODEL: &str = "openai-realtime:gpt-realtime-2.1";
+/// The speech model of the voice on this PC (audio/local_speech.py).
+pub const LOCAL_SPEECH: &str = "parakeet:v3";
+/// Live with it: nothing said leaves this PC, and it costs nothing.
+pub const LOCAL_LIVE: &str = "local-voice:parakeet:v3";
+pub const VOICE_OFFER: &str = "Which voice?\n\n\
+    Yes: the voice on this PC. It is free and what you say stays here. Freefall downloads it once (670 MB).\n\n\
+    No: the OpenAI voice. It is paid with your OpenAI API key.\n\n\
+    You can change this in Settings.";
+pub const LOCAL_CONSENT: &str = "Live voice on this PC\n\n\
+    While it is on, this PC writes down what the microphone hears, and Freefall does it as if you had typed it: \
+    also what someone else says near you. Mute closes the microphone. Say \"stop\" to stop the task.\n\n\
+    Your voice stays on this PC. What was said goes, with your screen, to the model chosen in Settings.\n\n\
+    The Windows voice reads the replies, and the microphone waits meanwhile. \
+    It ends by itself after 2 minutes of silence. Start?";
+/// A line of `freefall speech-model install`: percent done (100: ready), or why it failed.
+pub fn voice_news(line: &str) -> Option<Result<u8, String>> {
+    if line == "ready" {
+        return Some(Ok(100));
+    }
+    if let Some(why) = line.strip_prefix("error ") {
+        return Some(Err(why.into()));
+    }
+    let done: f32 = line.strip_prefix("progress ")?.parse().ok()?;
+    Some(Ok(((done * 100.0) as u8).min(99)))
+}
+
 /// Live ends by itself after this long without a word or a step.
 pub const LIVE_QUIET: std::time::Duration = std::time::Duration::from_secs(2 * 60);
 /// The daily limit, as Settings offers it.
@@ -273,6 +302,11 @@ pub struct Settings {
     pub live_minutes: u32,
     pub live_day: String,
     pub live_used: u64,
+    /// The voice is written down on this PC, not by OpenAI.
+    pub local_voice: bool,
+    /// They were asked which voice, and told what the one on this PC does.
+    pub voice_asked: bool,
+    pub voice_told: bool,
     /// The talk keys (a name in TALK_KEYS).
     pub talk_keys: String,
     /// Ask GitHub at each start and once a day for a newer version; the day it last answered,
@@ -378,6 +412,9 @@ impl Default for Settings {
             live_minutes: 30,
             live_day: String::new(),
             live_used: 0,
+            local_voice: false,
+            voice_asked: false,
+            voice_told: false,
             talk_keys: TALK_KEYS[0].0.into(),
             update_check: true,
             update_day: String::new(),
@@ -403,6 +440,9 @@ impl Settings {
                 }
                 "live_day" => s.live_day = v.into(),
                 "live_used" => s.live_used = v.parse().unwrap_or(0),
+                "local_voice" => s.local_voice = v == "true",
+                "voice_asked" => s.voice_asked = v == "true",
+                "voice_told" => s.voice_told = v == "true",
                 "speak" => s.speak = v == "true",
                 "talk_keys" if TALK_KEYS.iter().any(|k| k.0 == v) => s.talk_keys = v.into(),
                 "update_check" => s.update_check = v != "false",
@@ -426,7 +466,7 @@ impl Settings {
 
     pub fn format(&self) -> String {
         format!(
-            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\nplan_told={}\nlive_minutes={}\nlive_day={}\nlive_used={}\ntalk_keys={}\nupdate_check={}\nupdate_day={}\nupdate_to={}\n",
+            "model={}\nmode={}\ndrive_allowed={}\nspeak={}\nprivate={}\ndisclosed_to={}\ninstructions={}\npointer={:?}\nlanguage={}\nplan_told={}\nlive_minutes={}\nlive_day={}\nlive_used={}\ntalk_keys={}\nupdate_check={}\nupdate_day={}\nupdate_to={}\nlocal_voice={}\nvoice_asked={}\nvoice_told={}\n",
             self.model,
             self.mode.as_str(),
             self.drive_allowed,
@@ -443,7 +483,10 @@ impl Settings {
             self.talk_keys,
             self.update_check,
             self.update_day,
-            self.update_to
+            self.update_to,
+            self.local_voice,
+            self.voice_asked,
+            self.voice_told
         )
     }
 
@@ -471,7 +514,9 @@ impl Settings {
     /// key is saved, so the app names SPEECH_MODEL to the brain).
     pub fn audience(&self, speech: bool) -> String {
         let p = self.provider();
-        if speech && p != "OpenAI" {
+        if self.local_voice {
+            format!("{p}{NO_VOICE}")
+        } else if speech && p != "OpenAI" {
             format!("{p}, and OpenAI for your voice")
         } else {
             p
@@ -481,7 +526,10 @@ impl Settings {
     /// The one-time disclosure must be accepted, before a typed ask or push
     /// to talk, and again when who gets the data changes.
     pub fn needs_disclosure(&self, speech: bool) -> bool {
-        self.disclosed_to.as_deref() != Some(self.audience(speech).as_str())
+        let told = self.disclosed_to.as_deref();
+        // Who was told of more agreed to less.
+        let more = self.local_voice && told.is_some_and(|t| t.split(", and").next() == Some(&self.provider()));
+        !more && told != Some(self.audience(speech).as_str())
     }
 }
 
@@ -600,8 +648,16 @@ pub fn provider_name(model: &str) -> String {
     }
 }
 
+const NO_VOICE: &str = ", without your voice";
+
 /// The disclosure, as the macOS app words it.
 pub fn disclosure(provider: &str) -> String {
+    if let Some(provider) = provider.strip_suffix(NO_VOICE) {
+        return format!(
+            "Freefall sends your screen and the text of the app you are using to {provider}, \
+             while it is running. Your voice stays on this PC. Press Esc twice to stop everything."
+        );
+    }
     format!(
         "Freefall sends your screen, your voice and the text of the app you are using to {provider}, \
          while it is running. Press Esc twice to stop everything."
@@ -881,6 +937,9 @@ pub fn logged(m: &ToUi) -> Option<(&'static str, String)> {
         ToUi::Live(Live::Cost(_, refused)) => refused.as_ref().and_then(|r| app(format!("Live: OpenAI said {r}"))),
         ToUi::Update(Err(e)) => app(format!("update: {e}")),
         ToUi::Update(Ok(u)) => app(format!("update: {:?}", u.as_ref().map(|u| &u.version))),
+        ToUi::Voice(_, Ok(100)) => app("voice for this PC: ready".into()),
+        ToUi::Voice(_, Ok(_)) => None,
+        ToUi::Voice(_, Err(_)) => app("voice for this PC: failed".into()),
         ToUi::Plan(action, r) => app(format!("ChatGPT {action}: {}", r.as_ref().err().map_or("ok", |e| e))),
     }
 }
@@ -1250,6 +1309,9 @@ mod tests {
             update_check: false,
             update_day: "2026-12-24".into(),
             update_to: "0.3.99".into(),
+            local_voice: false,
+            voice_asked: true,
+            voice_told: true,
         };
         assert_eq!(Settings::parse(&s.format()), s);
         assert_eq!(Settings::parse(""), Settings::default());
@@ -1263,6 +1325,22 @@ mod tests {
         assert!(!s.needs_disclosure(false));
         assert!(s.needs_disclosure(true), "voice to OpenAI is asked about too");
         assert_eq!(s.audience(true), "OpenRouter, and OpenAI for your voice");
+        let mut here = Settings {
+            local_voice: true,
+            ..s.clone()
+        };
+        assert_eq!(Settings::parse(&here.format()), here);
+        assert!(
+            !here.needs_disclosure(true),
+            "the voice goes nowhere: they agreed to more"
+        );
+        here.disclosed_to = None;
+        assert!(here.needs_disclosure(false));
+        let told = disclosure(&here.audience(true));
+        assert!(told.contains("to OpenRouter, while") && told.contains("voice stays on this PC"));
+        here.disclosed_to = Some(here.audience(true));
+        here.local_voice = false;
+        assert!(here.needs_disclosure(true), "OpenAI's voice again is asked about");
         let other = Settings {
             model: "openai:gpt-6".into(),
             ..s
@@ -1270,6 +1348,15 @@ mod tests {
         assert!(other.needs_disclosure(false), "a new provider is asked again");
         assert_eq!(other.audience(true), "OpenAI", "named once when it gets everything");
         assert!(disclosure("OpenAI").contains("your screen, your voice"));
+    }
+
+    #[test]
+    fn the_download_of_the_voice_says_how_far_it_is() {
+        assert_eq!(voice_news("progress 0.42"), Some(Ok(42)));
+        assert_eq!(voice_news("progress 1.00"), Some(Ok(99)), "not ready before it says so");
+        assert_eq!(voice_news("ready"), Some(Ok(100)));
+        assert_eq!(voice_news("error no room"), Some(Err("no room".into())));
+        assert_eq!(voice_news("Traceback"), None);
     }
 
     #[test]

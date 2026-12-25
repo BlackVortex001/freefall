@@ -43,7 +43,10 @@ LIVE_VENDORS = {
     "qwen-omni": "qwen",
     "dashscope": "qwen",
     "fake": "fake",
+    "local-voice": "local",
 }
+# Live providers that send the voice nowhere.
+LOCAL_LIVE = frozenset({"fake", "local-voice"})
 
 
 def make_backend(spec: str | None, config, **kw) -> LiveBackend:

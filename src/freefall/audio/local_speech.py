@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -254,6 +255,11 @@ def install(
         folder.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise LocalSpeechError(f"Cannot create the speech model folder: {exc.strerror or exc}") from exc
+    # What a download left that ended with no cleanup (Windows has no SIGTERM).
+    for part in folder.glob("*.part"):
+        with suppress(OSError):
+            if time.time() - part.stat().st_mtime > 600:  # nobody writes it now
+                part.unlink()
     total = sum(size for _, size, _ in model.files.values())
     done = 0
     client = http or httpx.Client(verify=http_verify(), follow_redirects=True, timeout=httpx.Timeout(30.0))

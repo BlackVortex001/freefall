@@ -133,6 +133,7 @@ def _key_vendor(spec: str) -> str | None:
         "parakeet",
         "canary",
         "whisper",
+        "local-voice",
     }:
         return None
     if vendor == "structured":
@@ -1905,6 +1906,8 @@ def cmd_speech_model(args):
         for spec in local_speech.MODELS:
             print(spec, "ready" if runtime and local_speech.installed(spec) else "missing", flush=True)
         return 0
+    if os.environ.get("FREEFALL_EXIT_WITH_APP") == "1":
+        exit_with_app()
     # Cancel in the app is a SIGTERM: exit through the cleanup, which deletes
     # the partial file.
     if threading.current_thread() is threading.main_thread():

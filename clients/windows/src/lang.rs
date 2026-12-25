@@ -228,6 +228,26 @@ const TABLE: &[(&str, &str)] = &[
          Elle répond par écrit. Démarrer ?",
     ),
     (
+        app::VOICE_OFFER,
+        "Quelle voix ?\n\n\
+         Oui : la voix sur ce PC. Elle est gratuite et ce que vous dites reste ici. Freefall la télécharge une fois (670 Mo).\n\n\
+         Non : la voix OpenAI. Elle se paie avec votre clé API OpenAI.\n\n\
+         Vous pouvez changer dans Réglages.",
+    ),
+    (
+        app::LOCAL_CONSENT,
+        "Voix Live sur ce PC\n\n\
+         Tant qu'elle est active, ce PC écrit ce que le micro entend, et Freefall le fait comme si vous l'aviez tapé : \
+         aussi ce que dit quelqu'un d'autre près de vous. « Couper le micro » ferme le micro. Dites « stop » pour arrêter la tâche.\n\n\
+         Votre voix reste sur ce PC. Ce qui a été dit va, avec votre écran, au modèle choisi dans Réglages.\n\n\
+         La voix de Windows lit les réponses, et le micro attend pendant ce temps. \
+         Elle s'arrête seule après 2 minutes de silence. Démarrer ?",
+    ),
+    (
+        "Freefall sends your screen and the text of the app you are using to {}, while it is running. Your voice stays on this PC. Press Esc twice to stop everything.",
+        "Freefall envoie votre écran et le texte de l'appli que vous utilisez à {t}, pendant qu'il travaille. Votre voix reste sur ce PC. Appuyez deux fois sur Échap pour tout arrêter.",
+    ),
+    (
         "Freefall sends your screen, your voice and the text of the app you are using to {}, while it is running. Press Esc twice to stop everything.",
         "Freefall envoie votre écran, votre voix et le texte de l'appli que vous utilisez à {t}, pendant qu'il travaille. Appuyez deux fois sur Échap pour tout arrêter.",
     ),
@@ -362,12 +382,41 @@ const TABLE: &[(&str, &str)] = &[
         "Drive est désactivé : cochez « Autoriser le mode Drive », puis Enregistrer.",
     ),
     (
-        "Push to talk sends your voice to OpenAI.",
-        "Parler envoie votre voix à OpenAI.",
+        "Voice on this PC, free (off: OpenAI)",
+        "Voix sur ce PC, gratuite (sinon OpenAI)",
     ),
     (
-        "Push to talk needs a saved OpenAI key.",
-        "Pour parler, il faut une clé OpenAI enregistrée.",
+        "The voice on this PC works only with Freefall's own brain. Quit any other Freefall brain.",
+        "La voix sur ce PC ne marche qu'avec le cerveau de Freefall. Fermez tout autre cerveau Freefall.",
+    ),
+    ("Downloading the voice: {} %", "Téléchargement de la voix : {} %"),
+    (
+        "Downloading the voice for this PC (670 MB). You can go on meanwhile.",
+        "Téléchargement de la voix pour ce PC (670 Mo). Vous pouvez continuer pendant ce temps.",
+    ),
+    (
+        "The voice for this PC is still downloading.",
+        "La voix pour ce PC est encore en cours de téléchargement.",
+    ),
+    (
+        "The voice for this PC needs the installed Freefall.",
+        "La voix pour ce PC demande Freefall installé.",
+    ),
+    (
+        "The voice for this PC cannot be downloaded: {}",
+        "La voix pour ce PC ne peut pas être téléchargée : {}",
+    ),
+    (
+        "The voice for this PC was not downloaded. Try again.",
+        "La voix pour ce PC n'a pas été téléchargée. Réessayez.",
+    ),
+    (
+        "Download failed ({}). Check your connection and try again.",
+        "Le téléchargement a échoué ({}). Vérifiez votre connexion et réessayez.",
+    ),
+    (
+        "The voice for this PC is ready: press Live and speak.",
+        "La voix pour ce PC est prête : cliquez sur Live et parlez.",
     ),
     (
         "Push to talk: your voice goes to OpenAI ({}) while you hold the talk keys.",
@@ -428,8 +477,8 @@ const TABLE: &[(&str, &str)] = &[
         "Déconnecté ici, mais OpenAI ne l'a pas confirmé : déconnectez aussi Freefall dans les paramètres de ChatGPT.",
     ),
     (
-        "You're using your ChatGPT plan.\n\nEligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings.\n\nPush to talk is not part of the plan: it needs an OpenAI key.",
-        "Vous utilisez votre forfait ChatGPT.\n\nL'utilisation éligible dans cette appli compte dans votre forfait ChatGPT. Gérez-la dans les paramètres de ChatGPT.\n\nParler n'est pas compris dans le forfait : il faut une clé OpenAI.",
+        "You're using your ChatGPT plan.\n\nEligible usage in this app uses your ChatGPT plan. Manage usage in your ChatGPT settings.\n\nVoice is not part of the plan: it needs an OpenAI key, or the voice on this PC (Settings).",
+        "Vous utilisez votre forfait ChatGPT.\n\nL'utilisation éligible dans cette appli compte dans votre forfait ChatGPT. Gérez-la dans les paramètres de ChatGPT.\n\nLa voix n'est pas comprise dans le forfait : il faut une clé OpenAI, ou la voix sur ce PC (Réglages).",
     ),
     // Voice.
     (
@@ -461,6 +510,7 @@ const TABLE: &[(&str, &str)] = &[
         "Live ended: 2 minutes of silence.",
         "Live terminé : 2 minutes de silence.",
     ),
+    ("Live voice is off.", "La voix Live est arrêtée."),
     (
         "Live voice is off. It cost about ${}, without the model of your tasks.",
         "La voix Live est arrêtée. Elle a coûté environ {} $, sans le modèle de vos tâches.",
