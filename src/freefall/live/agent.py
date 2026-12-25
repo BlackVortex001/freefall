@@ -862,6 +862,8 @@ class LiveAgent:
     async def hold_for_speech(self) -> None:
         """Hold the running job while they speak: also one that starts now."""
         s = self.s
+        if self.own_words:
+            return  # any sound would hold it: their words, once written, correct, hold or stop it
         # An open question already holds the job, and speech never answers it.
         if (
             any(t not in self.ended for t in self.open)

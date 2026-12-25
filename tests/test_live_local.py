@@ -83,18 +83,20 @@ def test_a_sentence_is_the_users_own_task_and_the_next_one_corrects_it(monkeypat
         async with Room(monkeypatch, "Ouvre YouTube.", "Non, ouvre Excel.") as r:
             await r.speak()
             await r.speak()
-        assert r.did == [("start", "Ouvre YouTube."), ("hold",), ("correct", "Non, ouvre Excel.")]
+        assert r.did == [("start", "Ouvre YouTube."), ("correct", "Non, ouvre Excel.")]
         assert not r.errors
 
     play(run())
 
 
-def test_a_noise_lets_the_task_go_on_and_stop_ends_it(monkeypatch):
+def test_a_noise_never_holds_the_task_but_their_words_hold_and_stop_it(monkeypatch):
+    """Seen with 0.3.77: every sound held the task and threw its planning away."""
+
     async def run():
-        async with Room(monkeypatch, "Ouvre YouTube.", "[BLANK_AUDIO]", "Arrête !") as r:
-            for _ in range(3):
+        async with Room(monkeypatch, "Ouvre YouTube.", "[BLANK_AUDIO]", "Attends.", "Arrête !") as r:
+            for _ in range(4):
                 await r.speak()
-        assert r.did == [("start", "Ouvre YouTube."), ("hold",), ("go on",), ("hold",), ("stop",)]
+        assert r.did == [("start", "Ouvre YouTube."), ("hold",), ("stop",)]
 
     play(run())
 

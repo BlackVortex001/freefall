@@ -22,7 +22,7 @@ RATE = 24_000
 # Nothing here can tell that a sentence goes on: wait longer than a voice model.
 SILENCE_MS = 800
 LOAD_S = 120  # for the model: an antivirus may read its 650 MB first
-# A click or a key is shorter than a word, and a sound holds the running task.
+# A click or a key is shorter than a word.
 SOUND_MS = 180
 
 
