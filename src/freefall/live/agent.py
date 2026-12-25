@@ -139,6 +139,10 @@ ACT_LINE_LIMIT = 12
 # How long after an act its result is on screen (an app that opens needs longer),
 # and how long act waits for the model to be sent such a frame.
 SETTLE_S, OPEN_SETTLE_S, SHOWN_WAIT_S = 0.15, 0.6, 1.2
+# Before a pointer aims at a page just opened: at least this long, then until the
+# screen is still for STILL_S, at most LOADED_WAIT_S in all.
+# shortcut: a page still blank after LOAD_S counts as loaded; read the browser's own state if that is seen.
+LOAD_S, STILL_S, LOADED_WAIT_S = 2.5, 0.7, 6.0
 OUT_RATE = 24_000  # the agent's voice, PCM16 mono, to the client
 # Agent voice counts as still playing this long after its estimated end:
 # the client starts playing a little after the audio arrives here.
@@ -394,6 +398,8 @@ def why_failed(result: dict) -> str:
 class LiveAgent:
     # The Windows app announces nothing before it is checked.
     proof: Announcer | None = None
+
+    page_t: float | None = None  # a page was opened then, and nothing aimed at it yet
 
     def __init__(
         self,
@@ -1074,7 +1080,7 @@ class LiveAgent:
         if self.proof is None:
             return await self._act(lines)
         call = CALL.get()
-        self.proof.acting(call.turn if call else self.turn, expect)
+        self.proof.acting(call.turn if call else self.turn, expect, lines)
         result: dict = {"ok": False}
         try:
             result = await self._act(lines)
@@ -1111,6 +1117,7 @@ class LiveAgent:
                 for line in batch:
                     if call := CALL.get():
                         call.yes = 0
+                    await self._loaded(line)
                     if why := await self.refusal():
                         return {"ok": False, "done": done, "error": why}
                     resolved, err = await self._resolve_line(line.strip())
@@ -1120,6 +1127,8 @@ class LiveAgent:
                     status = out[-1] if out else "no result"
                     done.append(status)
                     self.last_act_t = self.s.clock.now()
+                    if re.match(r"\s*open\b.*https?://", line, re.I):
+                        self.page_t = self.last_act_t
                     if act_failed(status):
                         if act_denied(status):
                             self.denials += 1
@@ -1139,6 +1148,19 @@ class LiveAgent:
         self.settle_s = OPEN_SETTLE_S if slow else SETTLE_S
         await self._shown(self.settle_s)
         return {"ok": True, "done": done}
+
+    async def _loaded(self, line: str) -> None:
+        """Wait (bounded) for the page just opened before a pointer aims: seen
+        on YouTube, the first video was looked for 0.3 s after the link opened."""
+        verb = _VERB.match(line)
+        if self.page_t is None or not verb or verb.group(1).lower() not in REF_VERBS:
+            return
+        opened, self.page_t = self.page_t, None
+        clock, ring = self.s.clock, self.s.ring
+        while (now := clock.now()) - opened < LOADED_WAIT_S:
+            if now - opened >= LOAD_S and ring.changed_after(now - STILL_S) is None:
+                return
+            await asyncio.sleep(0.05)
 
     async def _shown(self, settle: float) -> None:
         """Wait (bounded) until the model was sent the screen the act left:

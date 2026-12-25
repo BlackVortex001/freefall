@@ -177,6 +177,49 @@ def test_a_song_that_only_got_searched_is_gone_on_with(monkeypatch, plays):
     play(run())
 
 
+def test_a_window_is_never_closed_twice_for_a_doubt(monkeypatch):
+    async def run():
+        d = Desk(monkeypatch, Eyes(NO))
+        told = []
+
+        async def send_text(text):
+            told.append(text)
+
+        d.a.backend.send_text = send_text
+        await d.person("ferme la calculatrice")
+        await d.act("the calculator is closed", line="press alt+f4")
+        await d.reply("C'est fermé.")
+        await d.end()
+        assert not told and d.shown[0].startswith("Not verified")
+
+    play(run())
+
+
+@pytest.mark.parametrize("opened, waits", [('open "https://www.youtube.com/"', True), ('open "Calculator"', False)])
+def test_a_click_waits_for_the_page_just_opened(monkeypatch, opened, waits):
+    """Seen with 0.3.66: the first video was looked for 0.3 s after the link opened."""
+
+    async def run():
+        d = Desk(monkeypatch, Eyes(YES))
+        monkeypatch.setattr("freefall.live.agent.LOAD_S", 0.3)
+        monkeypatch.setattr("freefall.live.agent.STILL_S", 0.2)
+        looked = []
+
+        async def find(target):
+            looked.append(time.monotonic())
+            return None
+
+        d.a.resolver = type("R", (), {"find": staticmethod(find)})()
+        began = time.monotonic()
+        asyncio.get_running_loop().call_later(0.25, d.picture)  # the page, later than its window
+        await d.a._act([opened, 'click @"first video"'])
+        assert (looked[0] - began >= 0.4) is waits
+        await d.a._act(['click @"first video"'])  # only the first aim waits
+        assert looked[1] - looked[0] < 0.2
+
+    play(run())
+
+
 def test_a_stop_during_the_check_is_never_followed_by_a_success(monkeypatch):
     class Late(Eyes):
         async def decide(self, *a, **k):

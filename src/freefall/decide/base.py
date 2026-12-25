@@ -120,7 +120,9 @@ def result_shown(name: str, what: str) -> Question:
         kind="predicate",
         instructions=(
             "Does the latest screenshot, or the app state in the text, show this result? Near 1: it is visible. "
-            f"Near 0: what is visible contradicts it. 0.5: it cannot be seen either way. Result: {json.dumps(what)}"
+            "Near 0: what is visible contradicts it. 0.5: it cannot be seen either way. A result that something is "
+            "closed or gone shows by its absence: near 1 when the screenshot has no trace of it, near 0 when it is "
+            f"still there. Result: {json.dumps(what)}"
         ),
     )
 

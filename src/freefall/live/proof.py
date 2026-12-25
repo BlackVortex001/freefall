@@ -91,6 +91,7 @@ def admits(text: str) -> bool:
 # How often the model is sent back to a request the screen shows unfinished, and
 # how long it has to answer before the person is told.
 PUSHES, PUSH_WAIT_S = 2, 15.0
+CLOSES = re.compile(r"\b(?:alt\+f4|(?:ctrl|cmd)\+(?:shift\+)?[wq])\b", re.IGNORECASE)
 
 
 @dataclass
@@ -104,6 +105,7 @@ class Request:
     blocked: bool = False  # the last act did not run whole
     asked: bool = False  # the model asked them something
     pushed: int = 0  # how often the model was sent back to it
+    closes: bool = False  # it closed a window: done again, it would close the next one
     verdict: str = ""  # done | partial | unverified | blocked | stopped
     before: Request | None = None  # the one a noise may have cut in two
 
@@ -140,8 +142,9 @@ class Announcer:
         if self.job in ("done", "failed"):
             self.job = ""
 
-    def acting(self, turn: int, expect: str | list[str] | None) -> None:
+    def acting(self, turn: int, expect: str | list[str] | None, lines: str | list[str] = "") -> None:
         r = self._at(turn)
+        r.closes |= bool(CLOSES.search(str(lines)))
         if r.verdict:  # it goes on after an answer
             r.verdict = ""
         for what in [expect] if isinstance(expect, str) else expect or ():
@@ -274,7 +277,7 @@ class Announcer:
         a = self.a
         if a.duplex or a.heard_stop or a.open or a.turn > r.turn or r.pushed >= PUSHES or self.verifier is None:
             return False
-        if r.effects and not result.missing:
+        if r.closes or (r.effects and not result.missing):
             return False  # could not tell: doing it again could do it twice
         r.pushed += 1
         lacks = f"The screen does not show yet: {'; '.join(result.missing)}" if r.effects else "You named no result"
