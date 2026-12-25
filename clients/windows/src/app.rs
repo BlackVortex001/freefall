@@ -748,9 +748,14 @@ pub fn timed(line: ToUi, took: std::time::Duration) -> ToUi {
 }
 
 /// The task is over: done or stopped, or the brain went back to listening
-/// (as the core treats "Paused" and "Listening"). Frames stop here.
-pub fn task_ended(event: &BrainEvent) -> bool {
+/// (as the core treats "Paused" and "Listening"). Frames stop here. `labels`:
+/// those of the session so far, this one included. The first is only the
+/// brain's greeting, which comes after the first task was sent. An error
+/// before the brain is `at_work` refuses the request: no task will ever end.
+pub fn task_ended(event: &BrainEvent, labels: usize, at_work: bool) -> bool {
     match event {
+        BrainEvent::Error(_) => !at_work,
+        BrainEvent::Label(_) if labels <= 1 => false,
         BrainEvent::TaskUpdated(t) => matches!(t.state.as_str(), "done" | "stopped"),
         BrainEvent::Label(l) => matches!(l.label.as_str(), "Paused" | "Listening"),
         _ => false,
@@ -1187,13 +1192,19 @@ mod tests {
         };
         assert!(matches!(describe(&task("done")), Some(ToUi::Line(s)) if s == "Done: Search"));
         assert!(describe(&task("running")).is_none());
-        assert!(task_ended(&task("done")) && task_ended(&task("stopped")));
-        assert!(!task_ended(&task("running")));
-        assert!(task_ended(&BrainEvent::Label(LabelUpdated {
+        assert!(task_ended(&task("done"), 1, true) && task_ended(&task("stopped"), 1, true));
+        assert!(!task_ended(&task("running"), 3, true));
+        let ready = BrainEvent::Label(LabelUpdated {
             label: "Listening".into(),
-            detail: None
-        })));
-        assert!(!task_ended(&label), "Thinking is still working");
+            detail: None,
+        });
+        assert!(task_ended(&ready, 3, true));
+        // Seen with 0.3.70: the greeting ended the first task of each session
+        // here, so the planner worked on one old picture until its end.
+        assert!(!task_ended(&ready, 1, false));
+        assert!(!task_ended(&label, 3, true), "Thinking is still working");
+        assert!(task_ended(&err, 1, false), "no key: nothing started");
+        assert!(!task_ended(&err, 3, true), "a word not heard leaves the task running");
     }
 
     #[test]

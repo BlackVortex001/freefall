@@ -845,7 +845,7 @@ fn worker(
                     Some(u) => ui(app::timed(u, began.elapsed())),
                     None => {}
                 }
-                if app::task_ended(&event) {
+                if app::task_ended(&event, c.labels.len(), planning) {
                     active = false; // frames only while a task runs
                     ui(ToUi::Idle);
                 }
