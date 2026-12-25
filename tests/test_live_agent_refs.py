@@ -126,3 +126,32 @@ def test_drag_rejects_ungrounded_destination_coordinates():
             await s.live_stop()
 
     asyncio.run(run())
+
+
+def test_a_target_missed_on_a_black_picture_says_why(capsys):
+    """Seen with 0.3.68: YouTube on screen, every lookup "not found", and the log said "find: ok"."""
+
+    def picture(color, window=(0, 0, 1280, 780)):
+        im = Image.new("RGB", (1280, 831), "white")
+        im.paste(color, window)
+        buf = BytesIO()
+        im.save(buf, "JPEG")
+        return buf.getvalue()
+
+    async def run():
+        s = _session()
+        await s.live_start()
+        try:
+            a = s.live
+            for color, black in (("black", True), ("#0f0f0f", False)):  # a dark page is no black window
+                s.ring.push(Frame(picture(color), 1280, 831, s.clock.now()))
+                found = await a.tool_find("zebra")
+                _, err = await a._resolve_line('click @"zebra"')
+                assert found["found"] is False and found["ok"] is not black
+                assert ("black" in err) is black and ("could not find" in err) is not black
+        finally:
+            await s.live_stop()
+
+    asyncio.run(run())
+    said = [line for line in capsys.readouterr().err.splitlines() if "target not found" in line]
+    assert len(said) == 4 and said[0].startswith("live: target not found: picture 9") and " 0 % black" in said[-1]

@@ -108,6 +108,7 @@ const LINES: &[&str] = &[
     "live: ended after # s: # s of sound, # pictures, # calls (# failed), # cuts, # errors, # tokens",
     "live: slow line: a picture took # s to arrive",
     "live: slow line: the voice waited # ms",
+    "live: target not found: picture # % black, unchanged for # s",
     "live: the model hears speech",
     "live: the reply was cut: speech came during it",
     "live: the words of the last speech never came",
@@ -591,6 +592,10 @@ mod tests {
             ("brain", "live: connected in 900 ms"),
             ("brain", "live: end of speech, 0.5 s after the last loud sound"),
             ("brain", "live: act: ok in 90 ms, on a picture 640 ms old"),
+            (
+                "brain",
+                "live: target not found: picture 93 % black, unchanged for 4.2 s",
+            ),
             ("brain", "task 3 done in 4.2 s: 2 model turns, 5 steps"),
             ("brain", "task 3 asked in 4.2 s: 2 model turns, 5 steps"),
             ("app", "shown in 12 ms"),

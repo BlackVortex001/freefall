@@ -471,7 +471,12 @@ const TABLE: &[(&str, &str)] = &[
         "Live n'ouvre des applis qu'en mode Drive, avec le Mode privé vide. Choisissez Drive en haut, puis relancez Live.",
     ),
     ("Live: act: {}", "Live : l'action a échoué : {t}"),
+    ("Live: find: {}", "Live : {t}"),
     ("could not find {} on screen", "{} est introuvable à l'écran"),
+    (
+        "the picture of the screen is black: another program may block it",
+        "l'image de l'écran est noire : un autre programme la bloque peut-être (antivirus ?)",
+    ),
     (
         "{}. Check Settings > Privacy > Microphone.",
         "{t}. Vérifiez Paramètres > Confidentialité et sécurité > Microphone.",
@@ -764,9 +769,10 @@ mod tests {
             joined.push_str(line);
         }
         // Pieces the code puts together only when it says them.
-        const JOINED_WHEN_SAID: [&str; 9] = [
+        const JOINED_WHEN_SAID: [&str; 10] = [
             ". Could not be checked: ",
             "Live: act: ",
+            "Live: find: ",
             "microphone: no microphone: ",
             " turns without finishing",
             " turn without finishing",

@@ -158,6 +158,9 @@ ON_HOLD = "refused: the user asked to wait; nothing runs until they say what to 
 # The client left off in the middle of a line for the same reason (clients/core SUSPENDED).
 SUSPENDED = "suspended: "
 HOLD_MESSAGE = "On hold. What should I change?"
+# From this much plain black on, a picture shows no window: something hides them.
+BLACK_PART = 0.85
+BLACK = "the picture of the screen is black: another program may block it"
 # Words not transcribed this long after they ended count as said: nobody knows what they were.
 WORDS_WAIT_S = 5.0
 
@@ -311,6 +314,17 @@ QUEUED_AFTER_DENY = "skipped: an earlier action was denied, so this one did not 
 # Outcome words that mean the line did not run. They also appear inside text
 # the user asked to type, so only the outcome is inspected, never the command.
 _ACT_FAIL = ("denied", "error", "skipped", "busy", "refused")
+
+
+def black_part(jpeg: bytes) -> float:
+    """How much of a picture is plain black, 0 to 1: what a window that is
+    protected from capture looks like (a dark page is grey, not black)."""
+    try:
+        with Image.open(BytesIO(jpeg)) as im:
+            small = im.convert("L").resize((64, 64))
+    except Exception:
+        return 0.0
+    return sum(small.histogram()[:6]) / (64 * 64)
 
 
 def _escaped(text: str, i: int) -> bool:
@@ -998,6 +1012,18 @@ class LiveAgent:
         except Exception as exc:
             self.metrics.errors.append(f"tool reply: {exc}"[:200])
 
+    def _missed(self) -> bool:
+        """Log what the picture was like in which a target was not found; True
+        when most of it is black: then nobody could have found it."""
+        ring = self.s.ring
+        frame = ring.newest()
+        if frame is None:
+            return False
+        black = black_part(frame.jpeg)
+        still = self.s.clock.now() - (frame.t if ring.last_changed_t is None else ring.last_changed_t)
+        self._say(f"target not found: picture {black * 100:.0f} % black, unchanged for {max(0.0, still):.1f} s")
+        return black >= BLACK_PART
+
     def _ref(self, found: Found) -> str:
         key = f"t{len(self.refs) + 1}"
         self.refs[key] = found
@@ -1006,6 +1032,8 @@ class LiveAgent:
     async def tool_find(self, target: str = "") -> dict:
         f = await self.resolver.find(target, wait_s=0.6)
         if f is None:
+            if self._missed():
+                return {"ok": False, "found": False, "error": BLACK}
             return {"ok": True, "found": False, "target": target}
         await self.s.emit(
             "ink.draw",
@@ -1033,7 +1061,7 @@ class LiveAgent:
                 if desc:
                     f = await self.resolver.find(desc)
                     if f is None:
-                        return None, f"could not find {desc!r} on screen"
+                        return None, BLACK if self._missed() else f"could not find {desc!r} on screen"
                     self._ref(f)
                 else:
                     f = self.refs.get(m.group(3))
