@@ -34,7 +34,13 @@ pub trait Transport {
     fn close_reason(&self) -> Option<String> {
         None
     }
+    /// A send failed for good: nothing more arrives at the brain.
+    fn lost(&self) -> bool {
+        false
+    }
 }
+
+pub const LOST: &str = "Freefall's brain stopped answering, so its session ended. Try again.";
 
 /// Parse `ws://HOST:PORT/v1/session` and refuse anything that is not loopback.
 pub fn loopback_addr(url: &str) -> Result<SocketAddr, String> {
@@ -303,6 +309,7 @@ impl Drop for Pipe {
 pub struct WsTransport {
     ws: WebSocket<Pipe>,
     close_reason: Option<String>,
+    lost: bool,
 }
 
 impl WsTransport {
@@ -316,7 +323,22 @@ impl WsTransport {
         pipe.block_until = Some(deadline_after(timeout));
         let (mut ws, _resp) = tungstenite::client::client(url, pipe).map_err(|e| format!("handshake failed: {e}"))?;
         ws.get_mut().block_until = None;
-        Ok(WsTransport { ws, close_reason: None })
+        Ok(WsTransport {
+            ws,
+            close_reason: None,
+            lost: false,
+        })
+    }
+
+    fn send(&mut self, m: Message) -> Result<(), String> {
+        self.ws.send(m).map_err(|e| match e {
+            // What the system calls it ("os error 10060") says nothing to a person.
+            tungstenite::Error::Io(_) | tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => {
+                self.lost = true;
+                LOST.into()
+            }
+            e => e.to_string(),
+        })
     }
 
     pub(crate) fn audio_line(&self, started: Instant, seq: Arc<AtomicU32>) -> AudioLine {
@@ -339,10 +361,10 @@ impl WsTransport {
 
 impl Transport for WsTransport {
     fn send_text(&mut self, text: String) -> Result<(), String> {
-        self.ws.send(Message::text(text)).map_err(|e| e.to_string())
+        self.send(Message::text(text))
     }
     fn send_binary(&mut self, bytes: Vec<u8>) -> Result<(), String> {
-        self.ws.send(Message::binary(bytes)).map_err(|e| e.to_string())
+        self.send(Message::binary(bytes))
     }
     fn recv(&mut self, timeout: Duration) -> Result<Option<Incoming>, String> {
         // At least 1 ms, as when recv waited with SO_RCVTIMEO: bytes the brain
@@ -376,6 +398,9 @@ impl Transport for WsTransport {
     }
     fn close_reason(&self) -> Option<String> {
         self.close_reason.clone()
+    }
+    fn lost(&self) -> bool {
+        self.lost
     }
 }
 
@@ -507,6 +532,20 @@ mod tests {
             serve(tungstenite::accept(s).unwrap());
         });
         (url, handle)
+    }
+
+    #[test]
+    fn a_connection_that_a_send_lost_says_so_once_and_for_all() {
+        let (url, brain) = brain(|mut ws| while ws.read().is_ok() {});
+        let mut t = WsTransport::connect(&url, Duration::from_secs(5)).unwrap();
+        t.send_text("hello".into()).unwrap();
+        assert!(!t.lost());
+        // As `put` leaves it once the brain read nothing for 30 s.
+        t.ws.get_ref().tcp.shutdown(Shutdown::Both).unwrap();
+        assert_eq!(t.send_binary(vec![1; 9]), Err(LOST.into()));
+        assert!(t.lost());
+        drop(t);
+        brain.join().unwrap();
     }
 
     #[test]

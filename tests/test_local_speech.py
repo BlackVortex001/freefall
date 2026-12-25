@@ -6,6 +6,8 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
+import threading
 import tomllib
 from pathlib import Path
 
@@ -208,3 +210,46 @@ def test_the_catalog_is_pinned_and_each_spec_makes_a_recognizer():
 def test_language_follows_the_user(monkeypatch):
     monkeypatch.setenv("FREEFALL_SPEECH_LANGUAGE", "fr-FR")
     assert local_speech.language(("en", "de", "es", "fr")) == "fr"
+
+
+def test_the_model_can_run_in_a_process_of_its_own(files, monkeypatch):
+    """As on Windows. The answer, here why it cannot run, comes back; a process
+    that died is replaced."""
+    monkeypatch.setattr(local_speech, "OWN_PROCESS", True)
+    monkeypatch.setattr(local_speech, "_pool", None)
+    ears = local_speech.LocalTranscription("parakeet:v3")
+    try:
+        with pytest.raises(local_speech.LocalSpeechError):
+            asyncio.run(ears.warm())
+        for p in local_speech._pool._processes.values():
+            p.kill()
+            p.join()
+        for _ in range(2):
+            with pytest.raises(local_speech.LocalSpeechError) as why:
+                asyncio.run(ears.warm())
+        assert "stopped" not in str(why.value)
+    finally:
+        local_speech._pool.shutdown()
+
+
+def test_the_models_process_ends_with_a_killed_brain():
+    brain = """
+import time
+from freefall.audio import local_speech
+if __name__ == "__main__":
+    pool = local_speech._new_pool()
+    pool.submit(time.sleep, 0).result()
+    print(*pool._processes, flush=True)
+    time.sleep(60)
+"""
+    with subprocess.Popen([sys.executable, "-c", brain], stdout=subprocess.PIPE, text=True) as p:
+        child = int(p.stdout.readline())
+        p.kill()
+        # The child holds the same stdout: it closes once both are gone.
+        gone = threading.Thread(target=p.stdout.read, daemon=True)
+        gone.start()
+        gone.join(20)
+        ended = not gone.is_alive()
+        if not ended:
+            os.kill(child, 9)
+    assert ended

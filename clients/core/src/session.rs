@@ -1362,6 +1362,11 @@ impl<T: Transport> Client<T> {
         self.send(ev::LIVE_STOP, &json!({}))
     }
 
+    /// The connection is gone, though the brain never said so.
+    pub fn lost(&self) -> bool {
+        self.t.lost()
+    }
+
     pub fn set_user_monitor(&mut self, monitor: UserMonitor) {
         self.monitor = Some(monitor);
     }

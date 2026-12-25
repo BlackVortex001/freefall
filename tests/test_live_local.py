@@ -2,6 +2,7 @@
 task for the planner. Judged by what the session is asked to do."""
 
 import asyncio
+import json
 import math
 import struct
 
@@ -132,5 +133,45 @@ def test_it_starts_while_the_voice_stays_on_this_computer(monkeypatch, stt):
         await s.live_start("local-voice:parakeet:v3")
         assert s.live is not None and s.live.delegates and made == ["local-voice:parakeet:v3"]
         await s.live_stop()
+
+    play(run())
+
+
+def test_a_slow_voice_model_does_not_keep_the_session_from_reading(monkeypatch):
+    """Seen with 0.3.72: the session read nothing while the model loaded, so
+    after 30 s the Windows app gave the connection up."""
+
+    async def run():
+        s, _ = local_session()
+        did, ready = [], asyncio.Event()
+
+        async def live_start(provider=None, speak=False):
+            did.append("loads")
+            await ready.wait()
+            did.append("on")
+
+        async def live_stop(notify=True):
+            did.append("off")
+
+        monkeypatch.setattr(s, "live_start", live_start)
+        monkeypatch.setattr(s, "live_stop", live_stop)
+
+        async def client(kind, **data):
+            async with asyncio.timeout(1):
+                await s.receive(json.dumps({"type": kind, "data": data}))
+
+        await client("live.start", provider="local-voice:parakeet:v3")
+        await client("live.stop")  # keeps its place behind the start
+        await asyncio.sleep(0)
+        assert did == ["loads"]
+        ready.set()
+        await asyncio.wait(set(s.live_steps))
+        assert did == ["loads", "on", "off"] and not s.live_steps
+        ready.clear()
+        await client("live.start", provider="local-voice:parakeet:v3")
+        await asyncio.sleep(0)
+        await s.close()  # nothing is left behind
+        await asyncio.sleep(0)
+        assert not s.live_steps and did.count("on") == 1
 
     play(run())

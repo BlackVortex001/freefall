@@ -547,6 +547,12 @@ fn worker(
         if let Some(took) = turn.take().map(|t| t.elapsed()).filter(|t| t.as_millis() >= 500) {
             journal::note("app", &format!("busy for {} ms", took.as_millis()));
         }
+        if client.as_ref().is_some_and(|c| c.lost()) {
+            client = None; // said once, by the send that failed
+            if std::mem::take(&mut active) {
+                ui(ToUi::Idle);
+            }
+        }
         if client.is_none() {
             starts = Default::default(); // their answers went with the session
             if live.take().is_some() {
@@ -3363,7 +3369,8 @@ fn on_worker(ui: &mut Ui, m: ToUi) {
         ToUi::Live(app::Live::Cost(_, refused)) => {
             live_count(ui);
             if let Some(code) = refused {
-                append_history(ui.main, &format!("Error: Live: OpenAI said {code}"));
+                let who = if ui.settings.local_voice { "" } else { "OpenAI said " };
+                append_history(ui.main, &format!("Error: Live: {who}{code}"));
             }
         }
         ToUi::Plan(action, result) => return on_plan(ui, action, result),

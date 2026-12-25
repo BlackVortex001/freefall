@@ -610,6 +610,10 @@ const TABLE: &[(&str, &str)] = &[
         "Arrière-plan agit dans l'appli que vous utilisez : cliquez dans cette appli, puis redemandez avec les touches pour parler, ou choisissez une appli pour le mode privé.",
     ),
     ("cannot reach the brain: {}", "moteur injoignable : {}"),
+    (
+        "Freefall's brain stopped answering, so its session ended. Try again.",
+        "Le moteur de Freefall ne répondait plus : sa session est terminée. Réessayez.",
+    ),
     ("brain closed the session: {}", "le moteur a fermé la session : {}"),
     ("brain closed the session", "le moteur a fermé la session"),
     (

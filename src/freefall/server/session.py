@@ -371,6 +371,7 @@ class Session:
         # Live start attempts so far: a late stop of an older Live reports its
         # end only when no newer attempt came since (live_stop, public #1374).
         self.live_starts = 0
+        self.live_steps: set[asyncio.Task] = set()  # see live_step
         # Set from session.create: the app the client aims input at, if any.
         self.target_app = None
         # What the client's frames show: "screen" (the whole display, the
@@ -948,13 +949,23 @@ class Session:
             case "live.start":
                 # The client already has a live.state with the reason; keep the
                 # session open so it can retry. Direct callers (bench) still get it.
-                with suppress(LiveStartError):
-                    await self.live_start(d.get("provider"), speak=d.get("speak") is True)
+                spec = d.get("provider")
+
+                async def begin():
+                    with suppress(LiveStartError):
+                        await self.live_start(spec, speak=d.get("speak") is True)
+
+                await self.live_step(begin, slow=isinstance(spec, str) and spec.startswith("local-voice:"))
             case "live.stop":
-                await self.live_stop()
+                await self.live_step(self.live_stop)
             case "live.mute":
-                if self.live is not None:
-                    await self.live.mute(d["on"] is True)
+                on = d["on"] is True
+
+                async def mute():
+                    if self.live is not None:
+                        await self.live.mute(on)
+
+                await self.live_step(mute)
             case "ax.result":
                 self.resolve(d["query_id"], d)
             case "ax.elements":
@@ -1650,6 +1661,28 @@ class Session:
             return False
         return self.owner or getattr(self.cfg, "drive_allowed", False) is True
 
+    async def live_step(self, step, slow=False):
+        """Run what the client asks of Live, in its order. A speech model here
+        can take a minute to load (`slow`): that start, and what comes behind
+        it, must not keep the session from reading its other messages."""
+        if not slow and not self.live_steps:
+            return await step()
+        before = set(self.live_steps)
+
+        async def in_turn():
+            try:
+                if before:
+                    await asyncio.wait(before)
+                await step()
+            except Exception as exc:
+                log(f"Live step failed: {log_code(exc)}")
+                with suppress(Exception):
+                    await self.emit("error", code="bad_event", message="Invalid event or busy session")
+
+        task = asyncio.create_task(in_turn())
+        self.live_steps.add(task)
+        task.add_done_callback(self.live_steps.discard)
+
     async def live_start(self, provider=None, speak=False):
         from ..live import (
             LOCAL_LIVE,
@@ -1761,6 +1794,10 @@ class Session:
                 name = redact(spec)
                 await self.emit("live.state", on=False, provider=name, error=first_reason)
                 raise LiveStartError(first_reason) from None
+        if self.guard_tripped():  # while it connected
+            await agent.close()
+            await self.emit("live.state", on=False, provider=backend.name, error="stopped to protect private windows")
+            return
         if n:
             log(f"Live: {redact(spec)} did not connect; using {backend.name} (same company)")
         self.live = agent
@@ -1954,7 +1991,11 @@ class Session:
             if self.capture:
                 cleanup.callback(self.capture.stop)
             cleanup.push_async_callback(self.live_stop, notify=False)
+            steps = list(self.live_steps)
+            for step in steps:
+                step.cancel()
             try:
+                await asyncio.gather(*steps, return_exceptions=True)
                 await self.live_stop(notify=False)  # first: nothing more is streamed
             finally:
                 if self.warming and not self.warming.done():

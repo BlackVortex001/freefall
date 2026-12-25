@@ -171,6 +171,23 @@ jobs:
         shell: pwsh
         # Each build its own version (0.3.<run>), so an update replaces the last one.
         run: clients/windows/packaging/build-msi.ps1 -HostPython python -Version "0.3.${{ github.run_number }}"
+      - name: The voice for this PC hears a sentence, with the MSI's own Python
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.Speech
+          $wav = Join-Path $env:RUNNER_TEMP "sentence.wav"
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $format = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000, "Sixteen", "Mono")
+          $voice.SetOutputToWaveFile($wav, $format)
+          $voice.Speak("Please open the calculator.")
+          $voice.Dispose()
+          $env:FREEFALL_MODELS_DIR = Join-Path $env:RUNNER_TEMP "models"
+          & clients/windows/packaging/out/stage/brain/python/python.exe -I -B scripts/ci/real_speech.py $wav calculator
+          if ($LASTEXITCODE -ne 0) { throw "the voice for this PC does not work (see above)" }
+          Start-Sleep 5
+          $left = @(Get-Process python -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "*\stage\brain\*" })
+          if ($left.Count) { throw "the model's process outlived the brain" }
       - name: Install, check and remove the MSI
         shell: pwsh
         run: |

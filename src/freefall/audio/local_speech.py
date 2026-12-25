@@ -17,12 +17,15 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import importlib.metadata
+import multiprocessing
 import os
 import shutil
 import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -395,9 +398,57 @@ def _run(spec: str, pcm: bytes | None, rate: int = RATE, language_hint: str = ""
         return _model.transcribe(pcm, rate, language_hint) if pcm is not None else ""
 
 
+# ONNX Runtime holds Python's lock while it loads a model: seconds, or more
+# than 30 where an antivirus reads the file first. In the brain's own process
+# nothing else ran meanwhile, and the Windows app gave its session up. There
+# the model gets a process of its own.
+OWN_PROCESS = sys.platform == "win32"
+_pool: ProcessPoolExecutor | None = None
+
+
+def _end_with_brain() -> None:
+    """In the model's process: a brain that is killed cannot end it, and it
+    would keep more than a gigabyte."""
+
+    def watch():
+        multiprocessing.parent_process().join()
+        os._exit(0)
+
+    threading.Thread(target=watch, name="end-with-brain", daemon=True).start()
+
+
+def _new_pool() -> ProcessPoolExecutor:
+    return ProcessPoolExecutor(1, multiprocessing.get_context("spawn"), _end_with_brain)
+
+
+def _submit(*args) -> Future:
+    global _pool
+    try:
+        _pool = _pool or _new_pool()
+        return _pool.submit(_run, *args)
+    except BrokenProcessPool:  # it died after its last answer: once more, in a new one
+        _pool = _new_pool()
+        return _pool.submit(_run, *args)
+
+
+async def _ask(*args) -> str:
+    global _pool
+    if not OWN_PROCESS:
+        return await asyncio.to_thread(_run, *args)
+    try:
+        return await asyncio.wrap_future(_submit(*args))
+    except BrokenProcessPool as exc:
+        _pool = None
+        raise LocalSpeechError("The speech model stopped. Try again.") from exc
+
+
 def preload(spec: str) -> None:
     """Load the model in the background, so the first request does not wait."""
-    if problem(spec) is None:
+    if problem(spec) is not None:
+        return
+    if OWN_PROCESS:
+        _submit(spec, None)
+    else:
         threading.Thread(target=_run, args=(spec, None), name="speech-model", daemon=True).start()
 
 
@@ -409,10 +460,10 @@ class LocalTranscription:
 
     async def warm(self) -> None:
         """Load the model now (seconds), so the first request does not wait."""
-        await asyncio.to_thread(_run, self.name, None)
+        await _ask(self.name, None)
 
     async def transcribe(self, pcm: bytes, rate: int) -> str:
         t0 = time.perf_counter()
-        text = await asyncio.to_thread(_run, self.name, pcm, rate, self.language_hint)
+        text = await _ask(self.name, pcm, rate, self.language_hint)
         self.last_ms = (time.perf_counter() - t0) * 1000
         return text
