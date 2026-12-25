@@ -411,6 +411,10 @@ const TABLE: &[(&str, &str)] = &[
         "La voix pour ce PC n'a pas été téléchargée. Réessayez.",
     ),
     (
+        "The speech model's site refused the download (HTTP {}). Try again later, or update Freefall.",
+        "Le site du modèle de voix a refusé le téléchargement (HTTP {}). Réessayez plus tard, ou mettez Freefall à jour.",
+    ),
+    (
         "Download failed ({}). Check your connection and try again.",
         "Le téléchargement a échoué ({}). Vérifiez votre connexion et réessayez.",
     ),
